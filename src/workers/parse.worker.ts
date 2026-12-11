@@ -22,9 +22,12 @@ import { buildDuckDbImputationSampleSql, buildDuckDbImputationViewSql, processDu
 import { compareCsvExportPage, compareJsonlExportPage, type VerifyColumn } from '../lib/streamVerification'
 import type { DataFormat, DataRow, DataValue } from '../types'
 import type { RiskyDecision } from '../types'
+import { headerRenameNote, uniqueHeaders, type HeaderRename } from '../parsers/headers'
 
 const LARGE_FILE_BYTES = 50 * 1024 * 1024
-const BATCH_ROWS = 50_000
+// Smaller inserts keep DuckDB-WASM's VALUES planning bounded; 50k-row statements
+// dominated load time on wide, long files.
+const BATCH_ROWS = 5_000
 type WorkerRequest = { type: 'parse'; file: File } | { type: 'inspect-xlsx-sheet'; sheet: string } | { type: 'continue-xlsx'; sheet: string; headerRow: number } | { type: 'smart-clean'; profile: ReturnType<typeof profileResultSchema.parse>; protectedColumns: string[]; rows?: DataRow[]; rules?: import('../types').CleaningRule[]; excelDateRows?: Record<string, number[]> } | { type: 'recommend-imputation'; requestId: string; columns: string[]; featureColumns: string[]; rows?: DataRow[]; seed: number; maxTrainingRows?: number; missingPercentByColumn: Record<string, number>; targetTypes: Record<string, import('../types').InferredType> } | { type: 'dry-run-risky'; decision: RiskyDecision; rows?: DataRow[]; profile: ReturnType<typeof profileResultSchema.parse>; protectedColumns: string[] } | { type: 'apply-risky'; decision: RiskyDecision; rows?: DataRow[]; profile: ReturnType<typeof profileResultSchema.parse>; protectedColumns: string[] } | { type: 'history'; action: 'undo' | 'redo' | 'reset' } | { type: 'export-stream'; requestId: string; format: 'csv' | 'jsonl'; columns: Array<{ source: string; name: string; type?: import('../types').InferredType }>; bom?: boolean } | { type: 'export-removed-stream'; requestId: string } | { type: 'download-all-large'; requestId: string; format: 'csv' | 'jsonl'; columns: Array<{ source: string; name: string; type?: import('../types').InferredType }>; fileName: string; report: string; recipe: string; ruleByColumn: Record<string, string>; stepByColumn: Record<string, number>; bom?: boolean } | { type: 'verify-export-file'; requestId: string; file: File; format: 'csv' | 'jsonl'; columns: Array<VerifyColumn & { type?: import('../types').InferredType }> } | { type: 'compare-page'; requestId: string; offset: number; limit: number; rules?: Record<string, string> } | { type: 'export-next'; requestId: string } | { type: 'export-cancel'; requestId: string } | { type: 'cancel' }
 type WorkerResponse = Record<string, unknown>
 const send = (message: WorkerResponse): void => self.postMessage(message)
@@ -269,6 +272,7 @@ async function runLargeCsv(file: File, format: DataFormat): Promise<void> {
   }
   const started = performance.now()
   let columns: string[] = []
+  let renamedHeaders: HeaderRename[] = []
   let delimiter = format === 'tsv' ? '\t' : ''
   const pendingRows: DataRow[] = []
   let rowsProcessed = 0
@@ -292,8 +296,10 @@ async function runLargeCsv(file: File, format: DataFormat): Promise<void> {
     rowsProcessed += batch.length
     const elapsed = Math.max(performance.now() - started, 1)
     const estimatedRows = Math.max(rowsProcessed, Math.ceil(file.size / Math.max(batch.reduce((sum, row) => sum + JSON.stringify(row).length, 0) / batch.length, 1)))
-    const etaSeconds = Math.max(0, Math.ceil(((estimatedRows - rowsProcessed) / (rowsProcessed / elapsed)) / 1000))
-    send({ type: 'progress', rowsProcessed, estimatedSecondsRemaining: etaSeconds, percent: Math.min(99, Math.max(1, Math.round(rowsProcessed / estimatedRows * 100))) })
+    // No reliable estimate once the byte-based row guess falls behind the real count.
+    const remaining = estimatedRows - rowsProcessed
+    const etaSeconds = remaining > 0 ? Math.ceil((remaining / (rowsProcessed / elapsed)) / 1000) : null
+    send({ type: 'progress', stage: 'ingesting', rowsProcessed, estimatedSecondsRemaining: etaSeconds, percent: Math.min(95, Math.max(1, Math.round(rowsProcessed / estimatedRows * 100))) })
   }
   const queueFullBatches = (): boolean => {
     const batches = takeFullBatches(pendingRows, batchRows)
@@ -310,10 +316,51 @@ async function runLargeCsv(file: File, format: DataFormat): Promise<void> {
     }
   }
 
+  let loadedNatively = false
+  if (sniff.encoding === 'utf-8' && file.size <= 256 * 1024 * 1024) {
+    // DuckDB's native CSV reader is far faster than building SQL VALUES batches for
+    // million-row files. Any parse difference falls back to the streaming path.
+    send({ type: 'progress', stage: 'reading-file', percent: 5, rowsProcessed: 0, estimatedSecondsRemaining: null })
+    try {
+      const headText = decodeTextBuffer(await file.slice(0, Math.min(file.size, 1024 * 1024)).arrayBuffer()).text
+      const headParse = Papa.parse<string[]>(headText, { header: false, skipEmptyLines: false, preview: 1, delimitersToGuess: [',', '\t', ';', '|'] })
+      const headerRecord = headParse.data[0] ?? []
+      if (headerRecord.length) {
+        const unique = uniqueHeaders(headerRecord)
+        const nativeDelimiter = headParse.meta.delimiter || (format === 'tsv' ? '\t' : ',')
+        const path = `upload-${Date.now()}.csv`
+        await db.registerFileBuffer(path, new Uint8Array(await file.arrayBuffer()))
+        if (cancellationRequested) return
+        await connection.query(`CREATE TABLE dataset_raw AS SELECT * FROM read_csv('${path}', header=false, skip=1, delim='${nativeDelimiter.replaceAll("'", "''")}', quote='"', escape='"', null_padding=true, all_varchar=true, sample_size=20480)`)
+        const rawNames = (await queryRows(connection, 'DESCRIBE dataset_raw')).map((row) => String(row.column_name))
+        if (rawNames.length !== unique.columns.length) throw new Error('Header and data column counts differ.')
+        const projection = unique.columns.map((name, index) => `CAST(${sqlIdentifier(rawNames[index]!)} AS VARCHAR) AS ${sqlIdentifier(name)}`).join(', ')
+        await connection.query(`CREATE TABLE dataset AS SELECT ${projection}, CAST(row_number() OVER () - 1 AS BIGINT) AS "__dc_order" FROM dataset_raw`)
+        if (cancellationRequested) { await connection.query('DROP TABLE IF EXISTS dataset'); await connection.query('DROP TABLE IF EXISTS dataset_raw'); return }
+        rowsProcessed = Number((await queryRows(connection, 'SELECT COUNT(*) AS count FROM dataset'))[0]?.count ?? 0)
+        if (!rowsProcessed) throw new Error('This file is empty or contains no data rows.')
+        columns = unique.columns
+        renamedHeaders = unique.renamed
+        delimiter = nativeDelimiter
+        initialized = true
+        preview.push(...await queryRows(connection, `SELECT ${columns.map(sqlIdentifier).join(', ')} FROM dataset ORDER BY "__dc_order" LIMIT 1000`) as DataRow[])
+        await connection.query('DROP TABLE IF EXISTS dataset_raw')
+        await db.dropFile(path).catch(() => undefined)
+        loadedNatively = true
+        send({ type: 'progress', stage: 'ingesting', percent: 90, rowsProcessed, estimatedSecondsRemaining: null })
+      }
+    } catch {
+      // Fall back to the streaming parser; it reports ragged rows and encodings itself.
+      await connection.query('DROP TABLE IF EXISTS dataset').catch(() => undefined)
+      await connection.query('DROP TABLE IF EXISTS dataset_raw').catch(() => undefined)
+    }
+  }
+  if (!loadedNatively) send({ type: 'progress', stage: 'ingesting', percent: 2, rowsProcessed: 0, estimatedSecondsRemaining: null })
   try {
-    await new Promise<void>((resolve, reject) => {
-      Papa.parse<DataRow>(file, {
-        header: true,
+    if (!loadedNatively) await new Promise<void>((resolve, reject) => {
+      Papa.parse<string[]>(file, {
+        // Parse arrays so duplicate header names cannot collapse into one property.
+        header: false,
         encoding: sniff.encoding === 'latin-1' ? 'ISO-8859-1' : sniff.encoding,
         delimiter,
         skipEmptyLines: false,
@@ -322,19 +369,25 @@ async function runLargeCsv(file: File, format: DataFormat): Promise<void> {
         chunk: (result, parser) => {
           activeAbort = () => parser.abort()
           if (cancellationRequested) { parser.abort(); return }
-          const fields = result.meta.fields ?? []
+          let startIndex = 0
           if (!columns.length) {
-            columns = fields.map((field, index) => field.trim() || `Column ${index + 1}`)
+            if (!result.data.length) return
+            const header = uniqueHeaders(result.data[0] ?? [])
+            columns = header.columns; renamedHeaders = header.renamed
             batchRows = Math.max(1, Math.min(BATCH_ROWS, Math.floor(250_000 / Math.max(columns.length, 1))))
             delimiter = result.meta.delimiter || delimiter || ','
             if (!columns.length) { parser.abort(); reject(new Error('We could not find a header row in this file.')); return }
             initPromise = createTable()
             void initPromise.catch(reject)
+            startIndex = 1
           }
           raggedRows += result.errors.filter((error) => error.code === 'TooManyFields' || error.code === 'TooFewFields').length
-          for (const rawRow of result.data) {
+          for (let recordIndex = startIndex; recordIndex < result.data.length; recordIndex += 1) {
+            const record = result.data[recordIndex] ?? []
+            if (record.length === 1 && record[0] === '') continue
+            if (record.length !== columns.length) raggedRows += 1
             const row: DataRow = {}
-            columns.forEach((column, index) => { row[column] = rawRow[fields[index] ?? column] ?? null })
+            columns.forEach((column, index) => { row[column] = record[index] === undefined ? null : record[index] })
             if (preview.length < 1000) preview.push(row)
             pendingRows.push(row)
           }
@@ -357,10 +410,12 @@ async function runLargeCsv(file: File, format: DataFormat): Promise<void> {
     originalLargeStableIds = new Map(largeStableIds)
     largeFormat = format
     largeRaggedRows = raggedRows
+    send({ type: 'progress', stage: 'profiling', percent: 95, rowsProcessed, estimatedSecondsRemaining: null })
     const profile = await profileLargeTable(connection, columns, raggedRows, largeStableIds)
     originalLargeColumns = [...columns]
     largeInitialProfile = profile
-    send({ type: 'complete', format, columns, rowCount: rowsProcessed, preview, profile, raggedRows, delimiter, encoding: sniff.encoding, largeFileMode: true, note: 'Large CSV/TSV was streamed into local DuckDB-WASM in batches. Original rows remain unchanged.' })
+    const note = ['Large CSV/TSV was streamed into local DuckDB-WASM in batches. Original rows remain unchanged.', headerRenameNote(renamedHeaders)].filter(Boolean).join(' ')
+    send({ type: 'complete', format, columns, rowCount: rowsProcessed, preview, profile, raggedRows, delimiter, encoding: sniff.encoding, largeFileMode: true, note })
     // Keep the DuckDB worker alive for this dataset's lifetime; the UI can terminate this parser worker on Start over.
     void db
   } catch (error) {
@@ -586,19 +641,25 @@ async function profileLargeTable(connection: duckdb.AsyncDuckDBConnection, colum
   const profiles = []
   for (const name of columns) {
     const col = sqlIdentifier(name)
-    const stats = (await queryRows(connection, `SELECT COUNT(*) FILTER (WHERE ${col} IS NULL OR TRIM(${col}) = '' OR LOWER(TRIM(${col})) IN ('n/a','na','-')) AS null_count, COUNT(DISTINCT CASE WHEN ${col} IS NULL OR TRIM(${col}) = '' OR LOWER(TRIM(${col})) IN ('n/a','na','-') THEN NULL ELSE TRIM(${col}) END) AS unique_count, MIN(${col}) AS min_value, MAX(${col}) AS max_value, MIN(TRY_CAST(${col} AS DOUBLE)) AS min_numeric, MAX(TRY_CAST(${col} AS DOUBLE)) AS max_numeric, AVG(TRY_CAST(${col} AS DOUBLE)) AS mean_value, MEDIAN(TRY_CAST(${col} AS DOUBLE)) AS median_value, COUNT(*) FILTER (WHERE ${col} LIKE ' %') AS leading_count, COUNT(*) FILTER (WHERE ${col} LIKE '% ') AS trailing_count, COUNT(*) FILTER (WHERE TRY_CAST(${col} AS DOUBLE) IS NOT NULL) AS numeric_count, COUNT(*) FILTER (WHERE REGEXP_FULL_MATCH(TRIM(${col}), '^[+-]?[0-9]+$')) AS integer_count, COUNT(*) FILTER (WHERE LOWER(TRIM(${col})) IN ('true','false','yes','no')) AS boolean_count, COUNT(*) FILTER (WHERE TRY_CAST(${col} AS DATE) IS NOT NULL) AS date_count, COUNT(*) FILTER (WHERE TRY_CAST(${col} AS TIMESTAMP) IS NOT NULL AND REGEXP_MATCHES(${col}, '[ T][0-9]{1,2}:[0-9]{2}')) AS datetime_count, COUNT(*) FILTER (WHERE ${col} IS NOT NULL AND TRIM(${col}) <> '' AND LOWER(TRIM(${col})) NOT IN ('n/a','na','-') AND TRY_CAST(${col} AS DOUBLE) IS NULL AND LOWER(TRIM(${col})) NOT IN ('true','false','yes','no') AND TRY_CAST(${col} AS DATE) IS NULL) AS text_count, COUNT(*) FILTER (WHERE TRY_CAST(${buildLowRiskExpression('formatted-numbers', name)} AS DOUBLE) < 0) AS negative_count, COUNT(*) FILTER (WHERE TRY_CAST(${col} AS DATE) > CURRENT_DATE) AS future_date_count FROM dataset`))[0] ?? {}
+    const stats = (await queryRows(connection, `SELECT COUNT(*) FILTER (WHERE ${col} IS NULL OR TRIM(${col}) = '' OR LOWER(TRIM(${col})) IN ('n/a','na','-')) AS null_count, COUNT(DISTINCT CASE WHEN ${col} IS NULL OR TRIM(${col}) = '' OR LOWER(TRIM(${col})) IN ('n/a','na','-') THEN NULL ELSE TRIM(${col}) END) AS unique_count, MIN(${col}) AS min_value, MAX(${col}) AS max_value, MIN(TRY_CAST(${col} AS DOUBLE)) AS min_numeric, MAX(TRY_CAST(${col} AS DOUBLE)) AS max_numeric, AVG(TRY_CAST(${col} AS DOUBLE)) AS mean_value, COUNT(*) FILTER (WHERE ${col} LIKE ' %') AS leading_count, COUNT(*) FILTER (WHERE ${col} LIKE '% ') AS trailing_count, COUNT(*) FILTER (WHERE TRY_CAST(${col} AS DOUBLE) IS NOT NULL) AS numeric_count, COUNT(*) FILTER (WHERE REGEXP_FULL_MATCH(TRIM(${col}), '^[+-]?[0-9]+$')) AS integer_count, COUNT(*) FILTER (WHERE LOWER(TRIM(${col})) IN ('true','false','yes','no')) AS boolean_count, COUNT(*) FILTER (WHERE REGEXP_FULL_MATCH(TRIM(${col}), '^[+-]?0[0-9]')) AS leading_zero_count, COUNT(*) FILTER (WHERE REGEXP_FULL_MATCH(REGEXP_REPLACE(TRIM(${col}), '^[+-]', ''), '^[0-9]{16,}$')) AS long_integer_count FROM dataset`))[0] ?? {}
     const top = await queryRows(connection, `SELECT ${col} AS value, COUNT(*) AS count FROM dataset WHERE ${col} IS NOT NULL AND TRIM(${col}) <> '' AND LOWER(TRIM(${col})) NOT IN ('n/a','na','-') GROUP BY ${col} ORDER BY count DESC LIMIT 5`)
     const currencySymbols = [...new Set(top.map((entry) => currencySignature(entry.value as DataValue)).filter((value): value is string => Boolean(value)))].sort()
     const numericRows = Number(stats.numeric_count ?? 0)
     const integerRows = Number(stats.integer_count ?? 0)
     const boolRows = Number(stats.boolean_count ?? 0)
-    const dateRows = Number(stats.date_count ?? 0)
-    const datetimeRows = Number(stats.datetime_count ?? 0)
-    const textRows = Number(stats.text_count ?? 0)
+    const dateShape = `REGEXP_MATCHES(TRIM(${col}), '^[0-9]') AND (${col} LIKE '%-%' OR ${col} LIKE '%/%' OR ${col} LIKE '%:%' OR ${col} LIKE '% %')`
+    const dateRows = Number((await queryRows(connection, `SELECT COUNT(*) AS count FROM dataset WHERE ${dateShape} AND TRY_CAST(${col} AS DATE) IS NOT NULL`))[0]?.count ?? 0)
+    const datetimeRows = Number((await queryRows(connection, `SELECT COUNT(*) AS count FROM dataset WHERE REGEXP_MATCHES(${col}, '[ T][0-9]{1,2}:[0-9]{2}') AND TRY_CAST(${col} AS TIMESTAMP) IS NOT NULL`))[0]?.count ?? 0)
     const presentRows = total - Number(stats.null_count ?? 0)
+    const textRows = Math.max(presentRows - numericRows - boolRows - dateRows, 0)
     const typeCount = [numericRows, boolRows, dateRows, textRows].filter((count) => count > 0).length
     const mixedTypeCount = typeCount > 1 ? presentRows : 0
-    const inferredType = !presentRows ? 'categorical' : numericRows === presentRows ? integerRows === presentRows ? 'integer' : 'float' : boolRows === presentRows ? 'boolean' : dateRows === presentRows ? datetimeRows === presentRows ? 'datetime' : 'date' : typeCount > 1 ? 'text' : Number(stats.unique_count ?? 0) <= Math.max(12, Math.ceil(presentRows * 0.2)) ? 'categorical' : 'text'
+    const leadingZeroRows = Number(stats.leading_zero_count ?? 0)
+    const longIntegerRows = Number(stats.long_integer_count ?? 0)
+    const preservedText = leadingZeroRows + longIntegerRows > 0
+    const inferredTypeBase = !presentRows ? 'categorical' : numericRows === presentRows ? integerRows === presentRows ? 'integer' : 'float' : boolRows === presentRows ? 'boolean' : dateRows === presentRows ? datetimeRows === presentRows ? 'datetime' : 'date' : typeCount > 1 ? 'text' : Number(stats.unique_count ?? 0) <= Math.max(12, Math.ceil(presentRows * 0.2)) ? 'categorical' : 'text'
+    const inferredType = preservedText ? 'text' : inferredTypeBase
+    const numericTotals = !preservedText && numericRows === presentRows
     const nullCount = Number(stats.null_count ?? 0)
     const leadingWhitespaceCount = Number(stats.leading_count ?? 0)
     const trailingWhitespaceCount = Number(stats.trailing_count ?? 0)
@@ -609,14 +670,24 @@ async function profileLargeTable(connection: duckdb.AsyncDuckDBConnection, colum
     const isProfitColumn = /profit/i.test(name)
     const invalidEmailCount = isEmailColumn ? Number((await queryRows(connection, `SELECT COUNT(*) AS count FROM dataset WHERE ${col} IS NOT NULL AND TRIM(${col}) <> '' AND LOWER(TRIM(${col})) NOT IN ('n/a','na','-') AND NOT REGEXP_FULL_MATCH(TRIM(${col}), '^[^[:space:]@]+@[^[:space:]@]+[.][^[:space:]@]+$')`))[0]?.count ?? 0) : 0
     const invalidPhoneCount = isPhoneColumn ? Number((await queryRows(connection, `SELECT COUNT(*) AS count FROM dataset WHERE ${col} IS NOT NULL AND TRIM(${col}) <> '' AND LOWER(TRIM(${col})) NOT IN ('n/a','na','-') AND LENGTH(REGEXP_REPLACE(${col}, '[^0-9]', '', 'g')) NOT BETWEEN 7 AND 15`))[0]?.count ?? 0) : 0
-    const invalidDateCount = isDateColumn ? Number((await queryRows(connection, `SELECT COUNT(*) AS count FROM dataset WHERE ${col} IS NOT NULL AND TRIM(${col}) <> '' AND LOWER(TRIM(${col})) NOT IN ('n/a','na','-') AND TRY_CAST(${col} AS DATE) IS NULL`))[0]?.count ?? 0) : 0
-    const negativeCount = Number(stats.negative_count ?? 0)
-    const futureDateCount = isDateColumn ? Number(stats.future_date_count ?? 0) : 0
-    const identifierCount = /(?:^|[ _-])(?:id|identifier|code)(?:$|[ _-])/i.test(name) && presentRows > 1 && Number(stats.unique_count ?? 0) / presentRows >= 0.8 ? presentRows : 0
-    const inconsistentCasingCount = Number((await queryRows(connection, `SELECT COUNT(*) AS count FROM dataset WHERE ${col} IS NOT NULL AND TRIM(${col}) <> '' AND LOWER(TRIM(${col})) NOT IN ('n/a','na','-') AND LOWER(TRIM(${col})) IN (SELECT LOWER(TRIM(${col})) FROM dataset WHERE ${col} IS NOT NULL AND TRIM(${col}) <> '' AND LOWER(TRIM(${col})) NOT IN ('n/a','na','-') GROUP BY LOWER(TRIM(${col})) HAVING COUNT(DISTINCT TRIM(${col})) > 1)`))[0]?.count ?? 0)
+    const invalidDateCount = isDateColumn ? Math.max(presentRows - dateRows, 0) : 0
+    const negativeCount = numericRows
+      ? Number((await queryRows(connection, `SELECT COUNT(*) AS count FROM dataset WHERE (${col} LIKE '-%' OR ${col} LIKE '(%' OR ${col} LIKE '%)') AND TRY_CAST(${buildLowRiskExpression('formatted-numbers', name)} AS DOUBLE) < 0`))[0]?.count ?? 0)
+      : 0
+    const futureDateCount = isDateColumn
+      ? Number((await queryRows(connection, `SELECT COUNT(*) AS count FROM dataset WHERE ${dateShape} AND TRY_CAST(${col} AS DATE) > CURRENT_DATE`))[0]?.count ?? 0)
+      : 0
+    const namedIdentifier = /(?:^|[ _-])(?:id|identifier|code)(?:$|[ _-])/i.test(name) && presentRows > 1 && Number(stats.unique_count ?? 0) / presentRows >= 0.8
+    const identifierCount = preservedText ? leadingZeroRows + longIntegerRows : namedIdentifier ? presentRows : 0
+    // A column of unique values cannot contain case variants; skip the grouped scan.
+    const inconsistentCasingCount = Number(stats.unique_count ?? 0) < presentRows
+      ? Number((await queryRows(connection, `SELECT COALESCE(SUM(group_count), 0) AS count FROM (SELECT COUNT(*) AS group_count FROM dataset WHERE ${col} IS NOT NULL AND TRIM(${col}) <> '' AND LOWER(TRIM(${col})) NOT IN ('n/a','na','-') GROUP BY LOWER(TRIM(${col})) HAVING COUNT(DISTINCT TRIM(${col})) > 1)`))[0]?.count ?? 0)
+      : 0
     let iqrOutlierCount = 0
+    let medianValue: number | null = null
     if (numericRows >= 4) {
-      const quartiles = (await queryRows(connection, `SELECT QUANTILE_CONT(TRY_CAST(${col} AS DOUBLE), 0.25) AS q1, QUANTILE_CONT(TRY_CAST(${col} AS DOUBLE), 0.75) AS q3 FROM dataset`))[0]
+      const quartiles = (await queryRows(connection, `SELECT QUANTILE_CONT(TRY_CAST(${col} AS DOUBLE), 0.25) AS q1, QUANTILE_CONT(TRY_CAST(${col} AS DOUBLE), 0.5) AS q2, QUANTILE_CONT(TRY_CAST(${col} AS DOUBLE), 0.75) AS q3 FROM dataset`))[0]
+      if (quartiles?.q2 != null) medianValue = Number(quartiles.q2)
       if (quartiles?.q1 != null && quartiles.q3 != null) {
         const spread = Number(quartiles.q3) - Number(quartiles.q1)
         const low = Number(quartiles.q1) - 1.5 * spread
@@ -638,9 +709,9 @@ async function profileLargeTable(connection: duckdb.AsyncDuckDBConnection, colum
       ...(isQuantityColumn && negativeCount ? [{ code: 'negative-quantity', severity: 'warning', message: 'Negative quantities require review.', count: negativeCount }] : []),
       ...(isProfitColumn && negativeCount ? [{ code: 'negative-profit', severity: 'warning', message: 'Negative profit values require review.', count: negativeCount }] : []),
       ...(futureDateCount ? [{ code: 'future-date', severity: 'warning', message: 'Dates later than today require review.', count: futureDateCount }] : []),
-      ...(identifierCount ? [{ code: 'identifier-column', severity: 'info', message: 'This high-uniqueness ID/code column is excluded from automatic imputation.', count: identifierCount }] : []),
+      ...(identifierCount ? [{ code: 'identifier-column', severity: 'info', message: 'Values look like identifiers (unique codes, leading zeros, or long digits); they are kept as text and excluded from automatic imputation and numeric conversion.', count: identifierCount }] : []),
     ]
-    profiles.push({ id: stableIds.get(name) ?? `column:${columns.indexOf(name)}`, name, inferredType, nullCount, nullPercent: total ? (nullCount / total) * 100 : 0, uniqueCount: Number(stats.unique_count ?? 0), duplicateValueCount: Math.max(presentRows - Number(stats.unique_count ?? 0), 0), min: numericRows === presentRows ? stats.min_numeric == null ? null : Number(stats.min_numeric) : stats.min_value ?? null, max: numericRows === presentRows ? stats.max_numeric == null ? null : Number(stats.max_numeric) : stats.max_value ?? null, mean: stats.mean_value == null ? null : Number(stats.mean_value), median: stats.median_value == null ? null : Number(stats.median_value), topValues: top.map((entry) => ({ value: entry.value as DataValue, count: Number(entry.count) })), mixedTypeCount, leadingWhitespaceCount, trailingWhitespaceCount, inconsistentCasingCount, invalidEmailCount, invalidPhoneCount, invalidDateCount, iqrOutlierCount, currencySymbols, issues })
+    profiles.push({ id: stableIds.get(name) ?? `column:${columns.indexOf(name)}`, name, inferredType, nullCount, nullPercent: total ? (nullCount / total) * 100 : 0, uniqueCount: Number(stats.unique_count ?? 0), duplicateValueCount: Math.max(presentRows - Number(stats.unique_count ?? 0), 0), min: numericTotals ? stats.min_numeric == null ? null : Number(stats.min_numeric) : stats.min_value ?? null, max: numericTotals ? stats.max_numeric == null ? null : Number(stats.max_numeric) : stats.max_value ?? null, mean: preservedText || stats.mean_value == null ? null : Number(stats.mean_value), median: preservedText ? null : medianValue, topValues: top.map((entry) => ({ value: entry.value as DataValue, count: Number(entry.count) })), mixedTypeCount, leadingWhitespaceCount, trailingWhitespaceCount, inconsistentCasingCount, invalidEmailCount, invalidPhoneCount, invalidDateCount, iqrOutlierCount, currencySymbols, issues })
   }
   const duplicateRows = Number((await queryRows(connection, `SELECT COALESCE(SUM(n - 1), 0) AS duplicates FROM (SELECT COUNT(*) AS n FROM dataset GROUP BY ${columns.map(sqlIdentifier).join(', ')} HAVING COUNT(*) > 1)`))[0]?.duplicates ?? 0)
   const emptyRowsPredicate = columns.map((column) => `(${sqlIdentifier(column)} IS NULL OR TRIM(${sqlIdentifier(column)}) = '' OR LOWER(TRIM(${sqlIdentifier(column)})) IN ('n/a','na','-'))`).join(' AND ')
@@ -950,13 +1021,14 @@ async function parseRequest(file: File): Promise<void> {
     const parsed = parseJsonText(decoded.text)
     rows = parsed.rows
     columns = parsed.columns
-    note = parsed.note
+    note = [parsed.note, headerRenameNote(parsed.renamedHeaders)].filter(Boolean).join(' ')
   } else {
     const parsed = parseCsvText(decoded.text, decoded.encoding)
     rows = parsed.rows
     columns = parsed.columns
     delimiter = parsed.delimiter
     raggedRows = parsed.raggedRows
+    note = headerRenameNote(parsed.renamedHeaders) || undefined
   }
   const rowOrderKey = addInMemoryRowOrder(rows, columns)
   send({ type: 'progress', stage: 'profiling', percent: 70, rowsProcessed: rows.length, estimatedSecondsRemaining: null })
@@ -1142,7 +1214,7 @@ self.onmessage = (event: MessageEvent<WorkerRequest>) => {
         const rowOrderKey = addInMemoryRowOrder(result.rows, result.columns)
         const profile = profileDataset(result.rows, result.columns)
         if (result.raggedRows) profile.datasetIssues.push({ code: 'ragged-rows', severity: 'warning', message: 'Rows have a different number of fields from the header.', count: result.raggedRows })
-        send({ type: 'complete', format: pendingWorkbookFormat, columns: result.columns, rowCount: result.rows.length, rows: result.rows, preview: result.rows.slice(0, 1000), profile, raggedRows: result.raggedRows, excelDateRows: result.excelDateRows, largeFileMode: false, rowOrderKey, note: 'Merged cells use the value from the top-left cell. Empty leading rows are preserved for header selection.' })
+        send({ type: 'complete', format: pendingWorkbookFormat, columns: result.columns, rowCount: result.rows.length, rows: result.rows, preview: result.rows.slice(0, 1000), profile, raggedRows: result.raggedRows, excelDateRows: result.excelDateRows, largeFileMode: false, rowOrderKey, note: ['Merged cells use the value from the top-left cell. Empty leading rows are preserved for header selection.', headerRenameNote(result.renamedHeaders)].filter(Boolean).join(' ') })
         pendingWorkbook = null
       }
     } catch (error) {

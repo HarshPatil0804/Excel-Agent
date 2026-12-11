@@ -621,4 +621,31 @@ describe('in-memory and DuckDB risky rule parity', () => {
     connection.query('CREATE VIEW active_dataset AS SELECT * FROM original_source')
     expect(connection.query('SELECT value FROM active_dataset ORDER BY __dc_order').toArray().map((row) => row.toJSON().value)).toEqual(['  first  ', 'second'])
   })
+
+  it('keeps leading-zero and unsafe integer text identical in memory and DuckDB', () => {
+    const idValues = ['0001', '001234', '000000', '0123', '0', '0.00', '-001', '001.50', '1E05', '12345678901234567890']
+    const columns = ['code', 'amount']
+    const rows: DataRow[] = idValues.map((code, index) => ({ code, amount: String(index + 1) }))
+    const profile = profileDataset(rows, columns)
+    expect(profile.columns.find((column) => column.name === 'code')?.inferredType).toBe('text')
+    const memory = runSmartClean(rows, profile)
+    const duck = runDuckDbSmartClean(rows, columns, profile, 'leading_zero_parity')
+    expect(memory.rows.map((row) => row.code)).toEqual(idValues)
+    expect(duck.rows.map((row) => row.code)).toEqual(idValues)
+    expect(duck.rows.map((row) => Number(row.amount))).toEqual(memory.rows.map((row) => Number(row.amount)))
+  })
+
+  it('converts identifier-like text in DuckDB only when the analyst opts in', () => {
+    const rows: DataRow[] = [{ code: '0001' }, { code: '0002' }]
+    const profile = profileDataset(rows, ['code'])
+    const rules = LOW_RISK_RULES.map((rule) => rule.kind === 'formatted-numbers' ? { ...rule, options: { allowIdentifierConversion: true } } : rule)
+    const plan = buildSmartCleanPlan(profile, [], rules, rows)
+    expect(plan.find((item) => item.rule.kind === 'formatted-numbers')?.columns).toEqual(['code'])
+    connection.query('DROP TABLE IF EXISTS identifier_opt_in')
+    connection.query('CREATE TABLE identifier_opt_in (code VARCHAR, "__dc_order" BIGINT)')
+    connection.query("INSERT INTO identifier_opt_in VALUES ('0001', 0), ('0002', 1)")
+    const view = buildLowRiskExpression('formatted-numbers', 'code')
+    expect(connection.query(`SELECT ${view} AS code FROM identifier_opt_in ORDER BY "__dc_order"`).toArray().map((row) => Number(row.toJSON().code))).toEqual([1, 2])
+    connection.query('DROP TABLE identifier_opt_in')
+  })
 })

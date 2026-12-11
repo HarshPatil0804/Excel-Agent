@@ -1,5 +1,5 @@
 import type { CleaningGroup, CleaningRecipe, CleaningRule, ColumnProfile, DataRow, PlannedRule, ProfileResult, RecipeMatchReport, SmartCleanResult } from '../types'
-import { buildCategoryMapping, currencySignature, formattedNumberParseRate, isEmptyValue, isRuleApplicable, normalizeColumnName, parseFormattedNumber, repairMojibake, transformRow, transformValue } from '../cleaners/rules'
+import { buildCategoryMapping, currencySignature, formattedNumberParseRate, isEmptyValue, isRuleApplicable, normalizeColumnName, parseFormattedNumber, preservesNumericText, repairMojibake, transformRow, transformValue } from '../cleaners/rules'
 import { findExcelDateSwapRows, normalizeDateColumn } from '../cleaners/dateNormalization'
 
 export const LOW_RISK_RULES: CleaningRule[] = [
@@ -68,7 +68,10 @@ export function buildSmartCleanPlan(profile: ProfileResult, protectedColumns: st
   }
   return rules.map((sourceRule) => {
     const rule: CleaningRule = { ...sourceRule, scope: { ...sourceRule.scope }, options: { ...sourceRule.options } }
-    const applicable = profile.columns.filter((column) => !protectedSet.has(column.name) && !protectedSet.has(column.id) && scopeMatches(rule, column) && (isRuleApplicable(rule.kind, column) || (rule.kind === 'canonicalize-categories' && Boolean(rows && buildCategoryMapping(rows, column.name).size))) && !(rule.kind === 'fix-type-mismatches' && mixedCurrencyBlocked(column)))
+    // Identifier-like text is never converted automatically; the analyst can opt in
+    // with the explicit `allowIdentifierConversion` rule option.
+    const identifierBlocked = (column: ColumnProfile): boolean => preservesNumericText(column) && rule.options.allowIdentifierConversion !== true
+    const applicable = profile.columns.filter((column) => !protectedSet.has(column.name) && !protectedSet.has(column.id) && scopeMatches(rule, column) && (isRuleApplicable(rule.kind, column) || (rule.kind === 'canonicalize-categories' && Boolean(rows && buildCategoryMapping(rows, column.name).size))) && !(rule.kind === 'fix-type-mismatches' && mixedCurrencyBlocked(column)) && !((rule.kind === 'formatted-numbers' || rule.kind === 'fix-type-mismatches') && identifierBlocked(column)))
     const deferred = rule.kind === 'fill-missing' ? applicable.filter((column) => column.nullPercent > Number(rule.options.maxMissingPercent ?? 15)) : []
     const excluded = rule.kind === 'fill-missing' ? applicable.filter((column) => column.issues.some((issue) => issue.code === 'identifier-column') || column.inferredType === 'text') : []
     const selected = applicable.filter((column) => {

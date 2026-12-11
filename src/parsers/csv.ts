@@ -1,8 +1,9 @@
 import Papa from 'papaparse'
 import type { DataRow, DataValue } from '../types'
+import { uniqueHeaders, type HeaderRename } from './headers'
 
 export interface TextEncodingResult { encoding: 'utf-8' | 'utf-16le' | 'utf-16be' | 'latin-1'; text: string }
-export interface CsvParseResult { rows: DataRow[]; columns: string[]; delimiter: string; raggedRows: number; encoding: TextEncodingResult['encoding'] }
+export interface CsvParseResult { rows: DataRow[]; columns: string[]; delimiter: string; raggedRows: number; encoding: TextEncodingResult['encoding']; renamedHeaders: HeaderRename[] }
 
 export function decodeTextBuffer(buffer: ArrayBuffer): TextEncodingResult {
   const bytes = new Uint8Array(buffer)
@@ -14,7 +15,6 @@ export function decodeTextBuffer(buffer: ArrayBuffer): TextEncodingResult {
 }
 
 const normalizedValue = (value: unknown): DataValue => value === undefined || value === null ? null : String(value)
-const safeHeaders = (headers: string[]): string[] => headers.map((header, index) => header.trim() || `Column ${index + 1}`)
 
 export function parseCsvText(text: string, encoding: TextEncodingResult['encoding'] = 'utf-8'): CsvParseResult {
   const result = Papa.parse<string[]>(text.replace(/^\uFEFF/, ''), {
@@ -26,7 +26,7 @@ export function parseCsvText(text: string, encoding: TextEncodingResult['encodin
   if (result.errors.some((error) => error.code === 'MissingQuotes')) throw new Error('This CSV has an unfinished quoted field. Check the file and try again.')
   const records = result.data.filter((record, index) => !(index === result.data.length - 1 && record.length === 1 && record[0] === ''))
   if (!records.length || records.every((record) => record.every((field) => !field.trim()))) throw new Error('This file is empty or contains no data rows.')
-  const columns = safeHeaders(records[0] ?? [])
+  const { columns, renamed } = uniqueHeaders(records[0] ?? [])
   if (!columns.length) throw new Error('We could not find a header row in this file.')
   let raggedRows = 0
   const rows = records.slice(1).filter((record) => !(record.length === 1 && record[0] === '')).map((record) => {
@@ -36,5 +36,5 @@ export function parseCsvText(text: string, encoding: TextEncodingResult['encodin
     return row
   })
   if (!rows.length) throw new Error('This file has a header row but no data rows.')
-  return { rows, columns, delimiter: result.meta.delimiter || ',', raggedRows, encoding }
+  return { rows, columns, delimiter: result.meta.delimiter || ',', raggedRows, encoding, renamedHeaders: renamed }
 }

@@ -1,6 +1,7 @@
 import * as XLSX from 'xlsx'
 import { parseCsvText } from '../parsers/csv'
 import { parseJsonText } from '../parsers/json'
+import { parseFormattedNumber } from '../cleaners/rules'
 import type { ColumnProfile, DataRow, DataValue } from '../types'
 
 export type ExportFormat = 'csv' | 'xlsx' | 'json'
@@ -49,18 +50,43 @@ export function csvEscape(value: unknown): string {
   return /[",\r\n]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text
 }
 
+const PLAIN_NUMERIC_TEXT = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i
+
 function formatExportValue(value: unknown, type?: ColumnProfile['inferredType']): DataValue {
   const safe = safeValue(value)
   if ((type === 'date' || type === 'datetime') && typeof safe === 'string') {
     const date = new Date(safe)
     if (!Number.isNaN(date.getTime())) return type === 'date' ? date.toISOString().slice(0, 10) : date.toISOString()
   }
+  // A numeric column with plain numeric text exports as a real number, so consumers
+  // keep the inferred type. Formatting such as currency symbols stays as written.
+  if ((type === 'integer' || type === 'float') && typeof safe === 'string' && PLAIN_NUMERIC_TEXT.test(safe.trim())) {
+    const numeric = Number(safe.trim())
+    if (Number.isFinite(numeric)) return numeric
+  }
   return safe
+}
+
+// Leading control or whitespace characters cannot hide a formula trigger.
+// eslint-disable-next-line no-control-regex
+const FORMULA_LEADER = /^[\u0000-\u0020]*[=+\-@]/
+
+/**
+ * Spreadsheet-safe text: formula-like strings get a leading apostrophe so Excel
+ * shows the text instead of executing it. Typed numbers and numeric text in a
+ * numeric column stay numeric so valid negative values are not corrupted.
+ */
+export function spreadsheetSafeValue(value: unknown, type?: ColumnProfile['inferredType']): DataValue {
+  const formatted = formatExportValue(value, type)
+  if (typeof formatted !== 'string' || !FORMULA_LEADER.test(formatted)) return formatted
+  const numericColumn = type === 'integer' || type === 'float'
+  if (numericColumn && typeof parseFormattedNumber(formatted) === 'number') return formatted
+  return `'${formatted}`
 }
 
 export function serializeCsv(rows: DataRow[], columns: ExportColumn[], bom = false): string {
   const lines = [columns.map((column) => csvEscape(column.name)).join(',')]
-  for (const row of rows) lines.push(columns.map((column) => csvEscape(formatExportValue(row[column.source], column.type))).join(','))
+  for (const row of rows) lines.push(columns.map((column) => csvEscape(spreadsheetSafeValue(row[column.source], column.type))).join(','))
   return `${bom ? '\uFEFF' : ''}${lines.join('\r\n')}`
 }
 
@@ -75,7 +101,7 @@ export function serializeJsonLines(rows: DataRow[], columns: ExportColumn[]): st
 export function serializeXlsx(rows: DataRow[], columns: ExportColumn[]): ArrayBuffer {
   const sheet = XLSX.utils.aoa_to_sheet([columns.map((column) => column.name)])
   rows.forEach((row, rowIndex) => columns.forEach((column, columnIndex) => {
-    const value = formatExportValue(row[column.source], column.type)
+    const value = spreadsheetSafeValue(row[column.source], column.type)
     if (value === null || value === '') return
     const cellAddress = XLSX.utils.encode_cell({ r: rowIndex + 1, c: columnIndex })
     if ((column.type === 'date' || column.type === 'datetime') && typeof value === 'string') {
@@ -120,7 +146,7 @@ export function verifyExport(bytes: string | ArrayBuffer, format: ExportFormat, 
   if (JSON.stringify(actualColumns) !== JSON.stringify(expectedNames)) mismatches.push(`Column names differ: expected ${expectedNames.join(', ')}, got ${actualColumns.join(', ')}.`)
   const sampleIndices = [...new Set([0, Math.floor(expectedRows.length / 2), expectedRows.length - 1])].filter((index) => index >= 0)
   for (const rowIndex of sampleIndices) for (const column of columns) {
-    const expected = safeValue(expectedRows[rowIndex]?.[column.source])
+    const expected = format === 'json' ? safeValue(formatExportValue(expectedRows[rowIndex]?.[column.source], column.type)) : safeValue(spreadsheetSafeValue(expectedRows[rowIndex]?.[column.source], column.type))
     const actual = safeValue(actualRows[rowIndex]?.[column.name])
     const comparable = (value: DataValue) => column.type === 'date' || column.type === 'datetime'
       ? typeof value === 'string' ? value.slice(0, column.type === 'date' ? 10 : 19).replace(' ', 'T') : String(value ?? '')

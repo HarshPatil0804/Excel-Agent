@@ -146,6 +146,29 @@ export function normalizeColumnName(name: string): string {
   return name.trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '') || 'column'
 }
 
+const PLAIN_NUMBER_TEXT = /^[+-]?(?:\d+\.?\d*|\.\d+)$/
+
+/**
+ * Numeric-looking text whose exact spelling must not be replaced by a number.
+ * Leading zeros and integers beyond JavaScript's safe range are ambiguous, so the
+ * lexical value is preserved unless the analyst explicitly approves conversion.
+ */
+export function lexicalNumberRisk(value: DataValue): 'leading-zero' | 'unsafe-integer' | null {
+  if (typeof value !== 'string') return null
+  const text = value.trim()
+  if (!PLAIN_NUMBER_TEXT.test(text)) return null
+  const unsigned = text.replace(/^[+-]/, '')
+  if (/^0\d/.test(unsigned)) return 'leading-zero'
+  const integerPart = unsigned.split('.')[0] ?? ''
+  if (integerPart.length >= 16 && !Number.isSafeInteger(Number(text))) return 'unsafe-integer'
+  return null
+}
+
+/** Columns whose text form must survive cleaning unless the analyst opts in. */
+export function preservesNumericText(column: ColumnProfile): boolean {
+  return column.issues.some((issue) => issue.code === 'identifier-column')
+}
+
 export function isEmptyValue(value: DataValue): boolean { return normalizeMissing(value) === null }
 
 export function isRuleApplicable(kind: CleaningRuleKind, column: ColumnProfile): boolean {

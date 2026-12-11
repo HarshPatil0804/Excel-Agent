@@ -21,6 +21,24 @@ describe('CSV and JSON parsing', () => {
     expect(tab.rows[0]?.amount).toBe('12')
   })
 
+  it('keeps every duplicate, blank, and case-different header without losing values', () => {
+    const parsed = parseCsvText('id,name,name,Name, name ,,name_2\n1,A,B,C,D,E,F')
+    expect(parsed.columns).toEqual(['id', 'name', 'name_2', 'Name', 'name_3', 'Column 6', 'name_2_2'])
+    expect(parsed.rows[0]).toEqual({ id: '1', name: 'A', name_2: 'B', Name: 'C', name_3: 'D', 'Column 6': 'E', name_2_2: 'F' })
+    expect(parsed.renamedHeaders).toEqual(expect.arrayContaining([
+      { original: 'name', renamed: 'name_2' }, { original: 'name', renamed: 'name_3' },
+      { original: 'name_2', renamed: 'name_2_2' }, { original: '', renamed: 'Column 6' },
+    ]))
+  })
+
+  it('deduplicates worksheet headers and preserves each source column', () => {
+    const sheet = XLSX.utils.aoa_to_sheet([['x', 'x', '', 'X'], ['a', 'b', 'c', 'd']])
+    const parsed = parseWorksheet(sheet, 1)
+    expect(parsed.columns).toEqual(['x', 'x_2', 'Column 3', 'X'])
+    expect(parsed.rows[0]).toEqual({ x: 'a', x_2: 'b', 'Column 3': 'c', X: 'd' })
+    expect(parsed.renamedHeaders).toHaveLength(2)
+  })
+
   it('reports ragged rows and handles a BOM', () => {
     const parsed = parseCsvText('\uFEFFname,age\nAda,37\nGrace')
     expect(parsed.columns).toEqual(['name', 'age'])
@@ -77,6 +95,14 @@ describe('CSV and JSON parsing', () => {
     expect(csv.raggedRows).toBe(1)
     const profile = profileDataset(csv.rows, csv.columns)
     expect(profile.columns.find((column) => column.name === 'joined_on')?.invalidDateCount).toBe(1)
+  })
+
+  it('keeps colliding flattened JSON keys instead of overwriting them', () => {
+    const parsed = parseJsonText(JSON.stringify([{ customer: { name: 'A' }, 'customer.name': 'B' }, { customer: { name: 'C' } }]))
+    expect(parsed.columns).toEqual(['customer.name', 'customer.name_2'])
+    expect(parsed.rows[0]).toEqual({ 'customer.name': 'A', 'customer.name_2': 'B' })
+    expect(parsed.rows[1]?.['customer.name']).toBe('C')
+    expect(parsed.renamedHeaders).toEqual([{ original: 'customer.name', renamed: 'customer.name_2' }])
   })
 
   it('rejects empty, corrupt, or non-object JSON input with a clear error', () => {

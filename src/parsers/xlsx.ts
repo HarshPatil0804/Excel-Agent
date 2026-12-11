@@ -1,9 +1,10 @@
 import * as XLSX from 'xlsx'
 import type { DataRow, DataValue } from '../types'
+import { uniqueHeaders, type HeaderRename } from './headers'
 
 export interface WorksheetPreview { row: number; values: string[] }
 export interface WorksheetInspection { headerRow: number; previewRows: WorksheetPreview[] }
-export interface WorksheetParseResult { rows: DataRow[]; columns: string[]; raggedRows: number; excelDateRows: Record<string, number[]> }
+export interface WorksheetParseResult { rows: DataRow[]; columns: string[]; raggedRows: number; excelDateRows: Record<string, number[]>; renamedHeaders: HeaderRename[] }
 
 export function inspectWorksheet(sheet: XLSX.WorkSheet): WorksheetInspection {
   const grid = XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, defval: null, raw: false, blankrows: true })
@@ -17,7 +18,7 @@ export function parseWorksheet(sheet: XLSX.WorkSheet, headerRow: number): Worksh
   const headerIndex = headerRow - 1
   const header = values[headerIndex]
   if (!header || !header.some((cell) => cell !== null && String(cell).trim())) throw new Error('Pick a row with column names as the header row.')
-  const columns = header.map((cell, index) => String(cell ?? '').trim() || `Column ${index + 1}`)
+  const { columns, renamed } = uniqueHeaders(header)
   const rows: DataRow[] = []
   const excelDateRows: Record<string, number[]> = Object.fromEntries(columns.map((column) => [column, []]))
   let raggedRows = 0
@@ -33,5 +34,5 @@ export function parseWorksheet(sheet: XLSX.WorkSheet, headerRow: number): Worksh
     rows.push(row)
   }
   if (!rows.length) throw new Error('This worksheet has a header row but no data rows.')
-  return { rows, columns, raggedRows, excelDateRows }
+  return { rows, columns, raggedRows, excelDateRows, renamedHeaders: renamed }
 }

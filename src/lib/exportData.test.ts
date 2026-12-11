@@ -48,6 +48,14 @@ describe('cleaned data exports', () => {
     expect(verifyExport(serializeJson(rows, columns), 'json', rows, columns).pass).toBe(true)
   })
 
+  it('verifies JSON exports when numeric text is written as a number', () => {
+    const rows: DataRow[] = [{ amount: '100', id: '0001' }]
+    const columns: ExportColumn[] = [{ source: 'amount', name: 'amount', type: 'integer' }, { source: 'id', name: 'id', type: 'text' }]
+    const json = serializeJson(rows, columns)
+    expect(JSON.parse(json)[0]).toEqual({ amount: 100, id: '0001' })
+    expect(verifyExport(json, 'json', rows, columns)).toMatchObject({ pass: true, mismatches: [] })
+  })
+
   it('writes numeric XLSX cells and dates as Excel date cells', () => {
     const rows: DataRow[] = [{ amount: 1234.5, date: '2024-02-03' }]
     const columns: ExportColumn[] = [{ source: 'amount', name: 'amount', type: 'float' }, { source: 'date', name: 'date', type: 'date' }]

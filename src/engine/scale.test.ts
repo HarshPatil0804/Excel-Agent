@@ -49,15 +49,19 @@ function setActive(source: string): void {
   connection.query('DROP VIEW IF EXISTS scale_active')
   connection.query(`CREATE VIEW scale_active AS SELECT * FROM ${source}`)
 }
+// The blocking DuckDB client runs synchronously. Yield so the Vitest worker can
+// answer lifecycle RPCs instead of tripping the 60-second RPC timeout.
+const tick = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0))
 
 describe('combined DuckDB scale path (run with npm run test:scale)', () => {
-  it('runs Smart Clean, accepts all risky groups, protects a column, and restores the immutable original', () => {
+  it('runs Smart Clean, accepts all risky groups, protects a column, and restores the immutable original', async () => {
     const started = performance.now()
     const columns = Array.from({ length: columnCount }, (_, index) => `column_${index}`)
     const projection = columns.map((_, index) => value(index)).join(', ')
     connection.query('DROP TABLE IF EXISTS scale_original')
     connection.query('DROP VIEW IF EXISTS scale_active')
     connection.query(`CREATE TABLE scale_original AS SELECT ${projection}, i AS "__dc_order" FROM range(${rowCount}) AS input(i)`)
+    await tick()
     const sourceFingerprint = queryRows('SELECT COUNT(*) AS rows, SUM(hash(column_0)) AS fingerprint FROM scale_original')[0]
     setActive('scale_original')
     const protectedName = 'column_6'
@@ -95,6 +99,7 @@ describe('combined DuckDB scale path (run with npm run test:scale)', () => {
       // Force each lazy DuckDB version to execute before advancing, equivalent to a
       // dry-run/apply boundary and catches SQL failures without materializing copies.
       queryRows(`SELECT COUNT(*) AS count FROM ${previous}`)
+      await tick()
     }
     const after = queryRows(`SELECT COUNT(*) AS rows, SUM(hash(column_0)) AS fingerprint FROM ${previous}`)[0]
     expect(Number(after?.rows)).toBeLessThanOrEqual(Number(sourceFingerprint?.rows))
@@ -105,6 +110,7 @@ describe('combined DuckDB scale path (run with npm run test:scale)', () => {
       setActive(version)
     }
     setActive('scale_original')
+    await tick()
     const restored = queryRows('SELECT COUNT(*) AS rows, SUM(hash(column_0)) AS fingerprint FROM scale_active')[0]
     expect(restored).toEqual(sourceFingerprint)
     const activeDefinition = String(queryRows("SELECT view_definition FROM information_schema.views WHERE table_name = 'scale_active'")[0]?.view_definition ?? '')

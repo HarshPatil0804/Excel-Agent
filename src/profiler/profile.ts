@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import type { ColumnIssue, ColumnProfile, DataRow, DataValue, InferredType, IssueSeverity, ProfileResult } from '../types'
-import { currencySignature, parseFormattedNumber, repairMojibake } from '../cleaners/rules'
+import { currencySignature, lexicalNumberRisk, parseFormattedNumber, repairMojibake } from '../cleaners/rules'
 
 const severitySchema = z.enum(['info', 'warning', 'error'])
 const issueSchema = z.object({ code: z.string(), severity: severitySchema, message: z.string(), count: z.number().int().nonnegative().optional() })
@@ -46,6 +46,8 @@ function numericValue(value: DataValue): number | null {
 export function inferColumnType(values: DataValue[], columnName = ''): InferredType {
   const present = values.filter((value) => !isMissing(value))
   if (!present.length) return 'categorical'
+  // Leading zeros and unsafe integers are ambiguous: keep the exact text.
+  if (present.some((value) => lexicalNumberRisk(value) !== null)) return 'text'
   const kinds = new Set(present.map(kindOf))
   if ([...kinds].every((kind) => kind === 'integer')) return 'integer'
   if ([...kinds].every((kind) => kind === 'integer' || kind === 'float')) return 'float'
@@ -119,9 +121,12 @@ export function profileColumn(name: string, values: DataValue[], id = `column:${
 
   const type = inferColumnType(values, name)
   const numericValues = present.map(numericValue).filter((value): value is number => value !== null)
-  const quartiles = numericQuartiles(numericValues)
-  const iqrOutlierCount = quartiles ? numericValues.filter((value) => value < quartiles.low || value > quartiles.high).length : 0
-  const formattedTextCount = present.filter((value) => {
+  const lexicalRiskCount = present.filter((value) => lexicalNumberRisk(value) !== null).length
+  const preservedText = lexicalRiskCount > 0
+  const numericStats = preservedText ? [] : numericValues
+  const quartiles = numericQuartiles(numericStats)
+  const iqrOutlierCount = quartiles ? numericStats.filter((value) => value < quartiles.low || value > quartiles.high).length : 0
+  const formattedTextCount = preservedText ? 0 : present.filter((value) => {
     if (typeof value !== 'string') return false
     const text = String(repairMojibake(value)).trim()
     return numericValue(value) !== null && !/^-?\d+(?:\.\d+)?$/.test(text)
@@ -138,12 +143,12 @@ export function profileColumn(name: string, values: DataValue[], id = `column:${
   }))
   const mixedTypeCount = typeFamilies.size > 1 ? present.length : 0
   const sortedValues = [...present].sort((a, b) => String(a).localeCompare(String(b), undefined, { numeric: true }))
-  const numericSorted = [...numericValues].sort((a, b) => a - b)
+  const numericSorted = [...numericStats].sort((a, b) => a - b)
   const middle = Math.floor(numericSorted.length / 2)
   const median = numericSorted.length ? numericSorted.length % 2 ? numericSorted[middle]! : (numericSorted[middle - 1]! + numericSorted[middle]!) / 2 : null
   const nullCount = values.length - present.length
   const duplicateValueCount = [...counts.values()].reduce((sum, item) => sum + Math.max(item.count - 1, 0), 0)
-  const identifierColumn = /(?:^|[ _-])(?:id|identifier|code)(?:$|[ _-])/i.test(name) && present.length > 1 && counts.size / present.length >= 0.8
+  const identifierColumn = preservedText || (/(?:^|[ _-])(?:id|identifier|code)(?:$|[ _-])/i.test(name) && present.length > 1 && counts.size / present.length >= 0.8)
   const casingGroups = [...distinctSpellings.values()].filter((spellings) => spellings.size > 1)
   const inconsistentCasingCount = casingGroups.reduce((sum, spellings) => sum + spellings.size, 0)
   const issues: ColumnIssue[] = []
@@ -160,15 +165,15 @@ export function profileColumn(name: string, values: DataValue[], id = `column:${
   addIssue(issues, 'negative-quantity', 'warning', 'Negative quantities require review.', negativeQuantityCount)
   addIssue(issues, 'negative-profit', 'warning', 'Negative profit values require review.', negativeProfitCount)
   addIssue(issues, 'future-date', 'warning', 'Dates later than today require review.', futureDateCount)
-  addIssue(issues, 'identifier-column', 'info', 'This high-uniqueness ID/code column is excluded from automatic imputation.', identifierColumn ? present.length : 0)
+  addIssue(issues, 'identifier-column', 'info', 'Values look like identifiers (unique codes, leading zeros, or long digits); they are kept as text and excluded from automatic imputation and numeric conversion.', identifierColumn ? (preservedText ? lexicalRiskCount : present.length) : 0)
   addIssue(issues, 'numeric-stored-as-text', 'warning', 'Numbers are stored as text with currency symbols or separators.', formattedTextCount)
   addIssue(issues, 'unparseable-numbers', 'warning', 'Some values could not be parsed as numbers and will be left unchanged.', parseFailures > 0 && numericValues.length > 0 && numericValues.length / present.length < 0.9 ? parseFailures : 0)
 
   return {
     id, name, inferredType: type, nullCount, nullPercent: values.length ? (nullCount / values.length) * 100 : 0,
-    uniqueCount: counts.size, duplicateValueCount, min: numericValues.length === present.length && present.length ? numericValues.reduce((min, value) => Math.min(min, value), Number.POSITIVE_INFINITY) : sortedValues[0] ?? null,
-    max: numericValues.length === present.length && present.length ? numericValues.reduce((max, value) => Math.max(max, value), Number.NEGATIVE_INFINITY) : sortedValues.at(-1) ?? null,
-    mean: numericValues.length ? numericValues.reduce((sum, value) => sum + value, 0) / numericValues.length : null,
+    uniqueCount: counts.size, duplicateValueCount, min: numericStats.length === present.length && present.length ? numericStats.reduce((min, value) => Math.min(min, value), Number.POSITIVE_INFINITY) : sortedValues[0] ?? null,
+    max: numericStats.length === present.length && present.length ? numericStats.reduce((max, value) => Math.max(max, value), Number.NEGATIVE_INFINITY) : sortedValues.at(-1) ?? null,
+    mean: numericStats.length ? numericStats.reduce((sum, value) => sum + value, 0) / numericStats.length : null,
     median, topValues: [...counts.values()].sort((a, b) => b.count - a.count || String(a.value).localeCompare(String(b.value))).slice(0, 5),
     mixedTypeCount, leadingWhitespaceCount, trailingWhitespaceCount, inconsistentCasingCount, invalidEmailCount, invalidPhoneCount, invalidDateCount, iqrOutlierCount, currencySymbols: [...currencies].sort(), issues,
   }
