@@ -166,12 +166,14 @@ export function AdaptiveImputationPanel({ rows, columns, protectedColumns, onApp
               </div>}
               {analysis.ordering.length > 0 && <p className="memory-note">Row-order signals (unconfirmed): {analysis.ordering.map((item) => item.column).join(', ')}. Sequence methods stay disabled until you confirm the order in the validation strategy.</p>}
             </div>
-            <div>
-              <h3>Predictors and patterns</h3>
+            <details className="advanced-details">
+              <summary>Predictors, patterns and candidate formulas</summary>
+              <div className="advanced-body">
               <p className="memory-note">Best associations: {analysis.associations.slice(0, 4).map((item) => `${item.left} ↔ ${item.right} (${item.measure} ${item.score.toFixed(2)})`).join(' · ') || 'none above threshold'}.</p>
               {analysis.missingness.length > 0 && <ul className="fill-column-summary">{analysis.missingness.slice(0, 4).map((pattern, index) => <li key={index}><strong>{pattern.columns.join(' + ')}</strong> · lift {pattern.lift.toFixed(2)} · {pattern.hypothesis}</li>)}</ul>}
               {analysis.formulas.length > 0 && <div><h3>Candidate exact formulas</h3><ul className="fill-column-summary">{analysis.formulas.slice(0, 4).map((formula, index) => <li key={index}><strong>{formula.target}</strong> = {formula.left} {operatorLabel[formula.operator]} {formula.right} · {formula.validationSupport} held-out rows · max error {(formula.maxRelativeError * 100).toExponential(2)}%{formula.exact ? '' : ' · not exact'}{formula.exact && <button className="secondary-button" onClick={() => onRecover(formula)}>Preview confirmed recovery</button>}<small>{formula.note}</small></li>)}</ul></div>}
-            </div>
+              </div>
+            </details>
           </div>
           <small>{analysis.limitations.join(' ')}</small>
         </div>

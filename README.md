@@ -2,7 +2,18 @@
 
 DataCleaner is a local, browser-only workspace for profiling and cleaning tabular data. It parses CSV, TSV, Excel and JSON files, applies deterministic cleaning rules, reports data-quality metrics and can estimate missing values with statistical or local machine-learning models. No server receives the dataset.
 
-Status: **release candidate for local use.** `npm audit` reports zero vulnerabilities for production and development dependencies. The Phase 6 security review approved a GO for public release with the documented scope limits. See [SECURITY_RELEASE_REPORT.md](./SECURITY_RELEASE_REPORT.md) and [Known limitations](#known-limitations).
+Status: **release candidate for public use.** `npm audit` reports zero vulnerabilities for production and development dependencies. The Phase 6 security review approved a GO for public release with the documented scope limits. Phase 7 rebuilt the interface around a light/dark design system, a guided landing page, a collapsible workspace navigator and clearer provenance in the data grid. See [UI_UX_RELEASE_REPORT.md](./UI_UX_RELEASE_REPORT.md), [SECURITY_RELEASE_REPORT.md](./SECURITY_RELEASE_REPORT.md) and [Known limitations](#known-limitations).
+
+## Interface
+
+The first screen is a local-only landing page: drop a file or try a synthetic 40-row sample. After profiling, the workspace opens with Overview, Data Explorer, Data Profiling, Smart Clean, AI Imputation, Data Quality, Change History and Export Data. The sidebar collapses and becomes a drawer on narrow screens.
+
+- **Appearance:** light, dark and system modes use the palette in `src/styles/design-system.css`. Only the non-sensitive preference key `excel-agent-theme` is stored in `localStorage`.
+- **Provenance:** the preview labels empty cells, model estimates (`Est.`) and rule-filled values (`Filled`) in text as well as colour. Cell decisions add `N/A`, `?`, `Later`, `Kept` or `Rejected`.
+- **Accessibility:** visible focus rings, labelled icon buttons, `aria-pressed` theme controls, keyboard-selectable cells, a focus-trapped help dialog that closes with Escape, and reduced-motion support. Full screen-reader testing is still listed as a limitation.
+- **Screenshots:** the verified release scenes are in `audit-fixtures/` (landing, light and dark workspace, profiling, Smart Clean, model comparison, cell decisions, quality, history, export, tablet and mobile).
+
+No external fonts, analytics, telemetry, external AI services or dataset uploads were added.
 
 ## Supported files
 
@@ -25,7 +36,7 @@ Files under 50 MB use the in-memory worker path. CSV/TSV files at or above 50 MB
 - **Identity protection:** identifier-like columns are detected from uniqueness, code patterns and names, kept as text and excluded from automatic imputation, numeric conversion and model predictors. Free-text columns are not filled. Analysts can protect any column explicitly.
 - **Quality dashboard:** completeness, uniqueness, validity, consistency, missingness before/after, type counts, repeated-value columns and transformation history. No composite quality score is invented.
 - **History:** undo, redo and reset cover data values, missing-value decisions and quality metrics. Transformation history records each step, including cell decisions and rejected estimates.
-- **Privacy:** all parsing, profiling, cleaning, model training and export happen in the browser. There is no backend, telemetry or dataset upload. A sentinel-value test found no dataset content in requests, storage, WebSocket frames or caches. Recipes are stored locally only when the user saves one.
+- **Privacy:** all parsing, profiling, cleaning, model training and export happen in the browser. There is no backend, telemetry or dataset upload. A sentinel-value test found no dataset content in requests, storage, WebSocket frames or caches. Recipes are stored locally only when the user saves one. Theme preference is the only UI setting persisted, and it contains no dataset data.
 - **Untrusted input guards:** a 512 MB uncompressed-workbook limit, 10,000 archive-entry limit, compression-ratio check, 128 MB legacy XLS limit, unsafe column-key renaming and formula-safe CSV export.
 
 ## Model methods and target types
@@ -63,9 +74,11 @@ npm run preview    # serve the production build locally
 ```sh
 npm run lint
 npx tsc -b
-npm test           # unit, worker and integration tests
+npm test           # unit, worker and integration tests (195 tests)
 npm run build
 npm run test:scale # 100,000- and 1,000,000-row scale checks
+npm audit          # 0 vulnerabilities
+npm audit --omit=dev
 ```
 
 Latest verified run is recorded in [FINAL_RELEASE_REPORT.md](./FINAL_RELEASE_REPORT.md). The 54 MB browser test used an in-browser generated file because the remote test browser refuses file transfers above 50 MB.
