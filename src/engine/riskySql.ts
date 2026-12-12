@@ -31,7 +31,8 @@ export function buildRiskySelect(decision: RiskyDecision, columns: string[], pro
   if (decision.kind === 'fill-missing') {
     const strategy = typeof decision.options.strategy === 'string' ? decision.options.strategy : 'mode'
     const groupBy = typeof decision.options.groupBy === 'string' ? decision.options.groupBy : ''
-    if (strategy === 'forward-fill' && decision.options.orderedRows !== true) throw new Error('Forward fill requires confirmation that rows are ordered by time or sequence.')
+    if ((strategy === 'forward-fill' || strategy === 'backward-fill' || strategy === 'interpolate') && decision.options.orderedRows !== true) throw new Error('Ordered fills require confirmation that rows are ordered by time or sequence.')
+    if (strategy === 'interpolate') throw new Error('Linear interpolation is available for in-memory datasets only. Use median, mean or group fills for large files.')
     if (strategy === 'drop-rows') {
       const predicate = selected.map((name) => isMissing(quoteSqlIdentifier(name))).join(' OR ')
       where = predicate ? ` WHERE NOT (${predicate})` : ''
@@ -59,6 +60,7 @@ export function buildRiskySelect(decision: RiskyDecision, columns: string[], pro
         if (strategy === 'leave-null') return column
         const replacement = strategy === 'constant' ? quoteSqlString(String(decision.options.value ?? ''))
           : strategy === 'forward-fill' ? `LAST_VALUE(NULLIF(CASE WHEN ${isMissing(column)} THEN NULL ELSE CAST(${column} AS VARCHAR) END, '') IGNORE NULLS) OVER (ORDER BY __dc_order ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)`
+            : strategy === 'backward-fill' ? `FIRST_VALUE(NULLIF(CASE WHEN ${isMissing(column)} THEN NULL ELSE CAST(${column} AS VARCHAR) END, '') IGNORE NULLS) OVER (ORDER BY __dc_order ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING)`
             : strategy === 'mode' ? `(SELECT CAST(${column} AS VARCHAR) FROM ${source} WHERE NOT ${isMissing(column)} GROUP BY ${column} ORDER BY COUNT(*) DESC, CAST(${column} AS VARCHAR) ASC LIMIT 1)`
               : strategy === 'mean' ? `(SELECT CAST(AVG(TRY_CAST(${column} AS DOUBLE)) AS VARCHAR) FROM ${source} WHERE TRY_CAST(${column} AS DOUBLE) IS NOT NULL)`
                 : strategy === 'group-median' || strategy === 'group-mode' ? (() => {

@@ -372,7 +372,7 @@ export function categoricalMetrics(actual: string[], predicted: string[]): Categ
 
 /* --------------------------- candidate models ---------------------------- */
 
-export type CandidateId = 'median' | 'mean' | 'mode' | 'group-mode' | 'ridge' | 'knn' | 'mlp'
+export type CandidateId = 'median' | 'mean' | 'mode' | 'group-mode' | 'ridge' | 'knn' | 'mlp' | 'autoencoder'
 export interface CandidateResult {
   id: CandidateId
   label: string
@@ -501,7 +501,7 @@ function splitIndices(observed: number[], folds: number, seed: number, strategy:
   return Array.from({ length: folds }, (_, fold) => shuffled.filter((_, position) => position % folds === fold))
 }
 
-export async function evaluateCandidates(rows: DataRow[], target: string, targetType: InferredType, featureNames: string[], types: Record<string, InferredType>, options: { seed?: number; folds?: number; strategy?: 'random' | 'group' | 'time'; groupColumn?: string; mlp?: MlpFoldEvaluator } = {}): Promise<SelectionResult> {
+export async function evaluateCandidates(rows: DataRow[], target: string, targetType: InferredType, featureNames: string[], types: Record<string, InferredType>, options: { seed?: number; folds?: number; strategy?: 'random' | 'group' | 'time'; groupColumn?: string; mlp?: MlpFoldEvaluator; autoencoder?: MlpFoldEvaluator } = {}): Promise<SelectionResult> {
   const seed = options.seed ?? 20261112
   const folds = Math.max(2, Math.min(5, options.folds ?? 3))
   const strategy = options.strategy ?? 'random'
@@ -552,6 +552,10 @@ export async function evaluateCandidates(rows: DataRow[], target: string, target
         const prediction = await options.mlp(trainingRows, evaluationRows, fold)
         if (prediction.predicted.every((value) => typeof value === 'number')) add('mlp', prediction.predicted as number[])
       }
+      if (options.autoencoder) {
+        const prediction = await options.autoencoder(trainingRows, evaluationRows, fold)
+        if (prediction.predicted.every((value) => typeof value === 'number')) add('autoencoder', prediction.predicted as number[])
+      }
     } else {
       const observedCategories = trainingValues.filter((value): value is string => value !== null)
       const baselineMode = mode(observedCategories) ?? ''
@@ -566,14 +570,14 @@ export async function evaluateCandidates(rows: DataRow[], target: string, target
       }
     }
   }
-  const labels: Record<CandidateId, string> = { median: 'Median baseline', mean: 'Mean baseline', mode: 'Most-frequent baseline', 'group-mode': 'Grouped most-frequent baseline', ridge: 'Ridge regression', knn: 'Weighted nearest neighbors', mlp: 'Adaptive neural network (MLP)' }
-  const complexities: Record<CandidateId, number> = { median: 0, mean: 0, mode: 0, 'group-mode': 1, ridge: 2, knn: 3, mlp: 4 }
+  const labels: Record<CandidateId, string> = { median: 'Median baseline', mean: 'Mean baseline', mode: 'Most-frequent baseline', 'group-mode': 'Grouped most-frequent baseline', ridge: 'Ridge regression', knn: 'Weighted nearest neighbors', mlp: 'Adaptive neural network (MLP)', autoencoder: 'Masked denoising autoencoder (numeric)' }
+  const complexities: Record<CandidateId, number> = { median: 0, mean: 0, mode: 0, 'group-mode': 1, ridge: 2, knn: 3, mlp: 4, autoencoder: 5 }
   for (const [id, predictions] of aggregated) {
     if (!predictions.length) continue
     const metrics = numericTarget
       ? numericMetrics(actualAggregated.numeric, predictions as number[])
       : categoricalMetrics(actualAggregated.categorical, predictions as string[])
-    candidates.push({ id, label: labels[id], complexity: complexities[id], metrics, eligible: true, note: id === 'mlp' ? 'Trained on masked observed values with early stopping and adaptive width.' : id === 'ridge' || id === 'knn' ? 'Trained only on the training side of each fold.' : 'Simple statistical reference.' })
+    candidates.push({ id, label: labels[id], complexity: complexities[id], metrics, eligible: true, note: id === 'mlp' ? 'Trained on masked observed values with early stopping and adaptive width.' : id === 'autoencoder' ? 'Encoder-decoder trained with artificial target masking; numeric target only.' : id === 'ridge' || id === 'knn' ? 'Trained only on the training side of each fold.' : 'Simple statistical reference.' })
   }
   const ordered = candidates.sort((left, right) => {
     const score = (candidate: CandidateResult) => candidate.metrics.kind === 'numeric' ? candidate.metrics.mae : -candidate.metrics.balancedAccuracy

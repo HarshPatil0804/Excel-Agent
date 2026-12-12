@@ -46,7 +46,9 @@ const safeValue = (value: unknown): DataValue => {
 export function csvEscape(value: unknown): string {
   const safe = safeValue(value)
   if (safe === null) return ''
-  const text = String(safe)
+  const raw = String(safe)
+  // Neutralize spreadsheet formula leaders without changing the internal dataset.
+  const text = typeof safe === 'string' && /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw
   return /[",\r\n]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text
 }
 

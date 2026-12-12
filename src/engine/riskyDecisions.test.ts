@@ -130,4 +130,14 @@ describe('risky decision dry runs and application', () => {
     expect(useDatasetStore.getState().changeSteps.at(-1)?.undone).toBe(true)
     useDatasetStore.getState().clear()
   })
+
+  it('supports backward fill and linear interpolation behind the row-order gate', () => {
+    const rows: DataRow[] = [{ v: 2 }, { v: null }, { v: null }, { v: 8 }, { v: null }]
+    expect(() => executeRiskyDecision(rows, decision('fill-missing', ['v'], { strategy: 'backward-fill' }))).toThrow(/ordered/i)
+    const backward = executeRiskyDecision(rows, decision('fill-missing', ['v'], { strategy: 'backward-fill', orderedRows: true }))
+    expect(backward.rows.map((row) => row.v)).toEqual([2, 8, 8, 8, null])
+    const interpolated = executeRiskyDecision(rows, decision('fill-missing', ['v'], { strategy: 'interpolate', orderedRows: true }))
+    expect(interpolated.rows.map((row) => row.v)).toEqual([2, 4, 6, 8, null])
+    expect(rows[1]?.v).toBeNull()
+  })
 })

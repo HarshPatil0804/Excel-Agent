@@ -81,7 +81,7 @@ export function executeRiskyDecision(rows: DataRow[], decision: RiskyDecision, p
   } else if (decision.kind === 'fill-missing') {
     const strategy = getString(decision, 'strategy', 'mode')
     const groupBy = getString(decision, 'groupBy', '')
-    if (strategy === 'forward-fill' && decision.options.orderedRows !== true) throw new Error('Forward fill requires confirmation that rows are ordered by time or sequence.')
+    if ((strategy === 'forward-fill' || strategy === 'backward-fill' || strategy === 'interpolate') && decision.options.orderedRows !== true) throw new Error('Ordered fills require confirmation that rows are ordered by time or sequence.')
     const value = decision.options.value as DataValue
     if (strategy === 'drop-rows') {
       const keep = rows.map((row) => !columns.some((column) => missing(row[column])))
@@ -167,13 +167,46 @@ export function executeRiskyDecision(rows: DataRow[], decision: RiskyDecision, p
         }
       }
       const carried = new Map<string, DataValue>()
-      next = rows.map((row) => {
+      const following = new Map<string, DataValue>()
+      if (strategy === 'backward-fill') {
+        const seen = new Map<string, DataValue>()
+        for (let index = rows.length - 1; index >= 0; index--) {
+          for (const column of columns) {
+            const value = rows[index]?.[column]
+            if (!missing(value)) seen.set(column, value ?? null)
+            else if (seen.has(column)) following.set(`${index}\u0000${column}`, seen.get(column) ?? null)
+          }
+        }
+      }
+      const interpolated = new Map<string, Map<number, number>>()
+      if (strategy === 'interpolate') {
+        for (const column of columns) {
+          const positions: number[] = []
+          const numbers: number[] = []
+          rows.forEach((row, index) => { const parsed = numeric(row[column]); if (parsed !== null) { positions.push(index); numbers.push(parsed) } })
+          const values = new Map<number, number>()
+          let cursor = 0
+          for (let index = 0; index < rows.length; index++) {
+            if (!missing(rows[index]?.[column])) continue
+            while (cursor + 1 < positions.length && positions[cursor + 1]! < index) cursor++
+            const left = positions[cursor]
+            const right = positions[cursor + 1]
+            if (left === undefined || right === undefined || left > index || right < index) continue
+            const fraction = right === left ? 0 : (index - left) / (right - left)
+            values.set(index, numbers[cursor]! + (numbers[cursor + 1]! - numbers[cursor]!) * fraction)
+          }
+          interpolated.set(column, values)
+        }
+      }
+      next = rows.map((row, rowIndex) => {
         const changed = { ...row }
         for (const column of columns) {
           if (!missing(row[column])) { carried.set(column, row[column] ?? null); continue }
           const replacement = strategy === 'forward-fill' ? carried.get(column)
-            : strategy === 'group-median' || strategy === 'group-mode' ? groupedStats.get(JSON.stringify(row[groupBy] ?? null))?.get(column)
-              : stats.get(column)
+            : strategy === 'backward-fill' ? following.get(`${rowIndex}\u0000${column}`)
+              : strategy === 'interpolate' ? interpolated.get(column)?.get(rowIndex)
+                : strategy === 'group-median' || strategy === 'group-mode' ? groupedStats.get(JSON.stringify(row[groupBy] ?? null))?.get(column)
+                  : stats.get(column)
           if (replacement !== undefined && replacement !== null) { changed[column] = replacement; cellsChanged++ }
         }
         return changed

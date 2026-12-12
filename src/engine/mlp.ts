@@ -38,7 +38,7 @@ type TensorFlow = typeof import('@tensorflow/tfjs')
 let tensorFlow: TensorFlow | null = null
 
 /** Lazy-load TensorFlow.js only when a neural estimate is requested. */
-async function loadTensorFlow(): Promise<TensorFlow> {
+export async function loadTensorFlow(): Promise<TensorFlow> {
   if (tensorFlow) return tensorFlow
   const tf = await import('@tensorflow/tfjs')
   try {

@@ -190,4 +190,17 @@ describe('cleaned data exports', () => {
     expect(view.getUint32(bytes.length - 22, true)).toBe(0x06054b50)
     expect(readStoredZip(bytes)).toEqual({ 'cleaned.csv': 'hello world', 'recipe.json': '{"ok":true}' })
   })
+
+  it('neutralizes spreadsheet formula leaders without changing numbers or text zeros', () => {
+    const rows: DataRow[] = [{ a: '=1+1', b: '+SUM(A1)', c: '-2+3', d: '@cmd', e: -2, f: '0001' }]
+    const columns: ExportColumn[] = ['a', 'b', 'c', 'd', 'e', 'f'].map((name) => ({ source: name, name }))
+    const csv = serializeCsv(rows, columns)
+    expect(csv).toContain("'=1+1")
+    expect(csv).toContain("'+SUM(A1)")
+    expect(csv).toContain("'-2+3")
+    expect(csv).toContain("'@cmd")
+    expect(csv).toContain(',-2,')
+    expect(csv).toContain('0001')
+    expect(rows[0]?.a).toBe('=1+1')
+  })
 })

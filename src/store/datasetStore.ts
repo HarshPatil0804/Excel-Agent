@@ -17,6 +17,9 @@ interface DatasetState {
   historyCursor: number
   changeSteps: ChangeStep[]
   decisionStates: Record<string, 'pending' | 'later' | 'accepted' | 'skipped'>
+  cellDecisions: Record<string, import('../engine/missingValues').CellDecision>
+  setCellDecision: (key: string, decision: import('../engine/missingValues').CellDecision | null) => void
+  clearCellDecisions: () => void
   setProtectedColumns: (columns: string[]) => void
   setCleanProgress: (progress: { completed: number; total: number; rule: string } | null) => void
   setCleanResult: (result: SmartCleanResult) => void
@@ -46,6 +49,14 @@ export const useDatasetStore = create<DatasetState>((set) => ({
   historyCursor: 0,
   changeSteps: [],
   decisionStates: {},
+  cellDecisions: {},
+  setCellDecision: (key, decision) => set((state) => {
+    const next = { ...state.cellDecisions }
+    if (decision === null) delete next[key]
+    else next[key] = decision
+    return { cellDecisions: next }
+  }),
+  clearCellDecisions: () => set({ cellDecisions: {} }),
   setProtectedColumns: (protectedColumns) => set({ protectedColumns }),
   setCleanProgress: (cleanProgress) => set({ cleanProgress }),
   setCleanResult: (cleanResult) => set((state) => {
@@ -89,9 +100,9 @@ export const useDatasetStore = create<DatasetState>((set) => ({
   setLargeHistoryCursor: (historyCursor) => set((state) => ({ historyCursor, changeSteps: state.changeSteps.map((step, index) => ({ ...step, undone: index >= historyCursor })) })),
   resetToOriginal: () => set((state) => {
     if (!state.originalRows) return {}
-    return { rows: state.originalRows, previewRows: state.originalPreviewRows, profile: state.originalProfile, dataset: state.dataset ? { ...state.dataset, rowCount: state.originalRows.length, columnCount: state.originalProfile?.summary.columns ?? state.dataset.columnCount } : null, historyCursor: 0, changeSteps: state.changeSteps.map((step) => ({ ...step, undone: true })) }
+    return { rows: state.originalRows, previewRows: state.originalPreviewRows, profile: state.originalProfile, dataset: state.dataset ? { ...state.dataset, rowCount: state.originalRows.length, columnCount: state.originalProfile?.summary.columns ?? state.dataset.columnCount } : null, historyCursor: 0, changeSteps: state.changeSteps.map((step) => ({ ...step, undone: true })), cellDecisions: {} }
   }),
   setDecisionState: (id, decisionState) => set((state) => ({ decisionStates: { ...state.decisionStates, [id]: decisionState } })),
   setParsedDataset: (dataset, profile, previewRows, rows) => set((state) => ({ dataset, profile, previewRows, rows, originalRows: state.dataset?.id === dataset.id ? state.originalRows : rows, originalProfile: state.dataset?.id === dataset.id ? state.originalProfile : profile, originalPreviewRows: state.dataset?.id === dataset.id ? state.originalPreviewRows : previewRows })),
-  clear: () => set({ dataset: null, profile: null, previewRows: [], rows: null, originalRows: null, originalProfile: null, originalPreviewRows: [], protectedColumns: [], cleanResult: null, cleanProgress: null, historySnapshots: [], historyProfiles: [], historyCursor: 0, changeSteps: [], decisionStates: {} }),
+  clear: () => set({ dataset: null, profile: null, previewRows: [], rows: null, originalRows: null, originalProfile: null, originalPreviewRows: [], protectedColumns: [], cleanResult: null, cleanProgress: null, historySnapshots: [], historyProfiles: [], historyCursor: 0, changeSteps: [], decisionStates: {}, cellDecisions: {} }),
 }))
