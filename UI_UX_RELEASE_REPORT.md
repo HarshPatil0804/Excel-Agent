@@ -4,7 +4,7 @@ Date: 12 December 2026
 
 Status: **GO for public deployment**, with the limitations below.
 
-Release commit: `PENDING_RELEASE_COMMIT`
+Release commit: `7ec9a2a` (the UI, docs and screenshots in this phase).
 
 ## 1. Original interface assessment
 
