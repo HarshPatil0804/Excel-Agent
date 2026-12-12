@@ -195,7 +195,8 @@ self.onmessage = (event: MessageEvent<Request>) => {
     return
   }
   if (message.type === 'evaluate') {
-    void runEvaluation(message).catch((error: unknown) => {
+    void runEvaluation(message).catch(async (error: unknown) => {
+      await releaseMlp()
       send({ type: 'error', requestId: message.requestId, message: error instanceof Error ? error.message : String(error) })
     })
   }

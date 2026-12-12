@@ -1,51 +1,115 @@
 # DataCleaner
 
-DataCleaner is a browser-only workspace for preparing CSV, Excel, and JSON data. The product is designed so user data stays on the user's device: processing will run in the browser, with in-memory or IndexedDB state and no backend or data telemetry.
+DataCleaner is a local, browser-only workspace for profiling and cleaning tabular data. It parses CSV, TSV, Excel and JSON files, applies deterministic cleaning rules, reports data-quality metrics and can estimate missing values with statistical or local machine-learning models. No server receives the dataset.
 
-## Current phase: Smart Clean, local estimates, and export
+Status: **beta; not yet approved for a full public release.** See [FINAL_RELEASE_REPORT.md](./FINAL_RELEASE_REPORT.md) for the GO/NO-GO decision and [Known limitations](#known-limitations).
 
-The app provides local file parsing and profiling plus deterministic Smart Clean, review, optional local estimates, and export flows. Low-risk rules run across all applicable columns in a worker, protected columns are skipped, and higher-risk rules are shown as proposals. Large CSV/TSV files use local DuckDB-WASM; recipes are stored in IndexedDB and can be exported or imported as JSON.
+## Supported files
 
-## Run locally
+| Format | Import | Export | Notes |
+|---|---|---|---|
+| CSV / TSV | Yes | Yes | UTF-8, UTF-16 LE/BE with BOM, Windows-1252 fallback, delimiter detection |
+| XLSX / XLS | Yes | XLSX | All sheets are read; sheet selection is available on import. Workbooks are parsed in memory, not streamed |
+| JSON | Yes | JSON / JSON Lines | Arrays of objects, one level of nested object flattening; large files export as JSON Lines |
+| ZIP and report | — | Yes | Cleaning bundle, Markdown report and printable HTML report |
+
+Files under 50 MB use the in-memory worker path. CSV/TSV files at or above 50 MB stream into local DuckDB-WASM in batches. A 1,000,000-row file was processed on the in-memory path; the browser transfer limit for automated tests is 50 MB. Excel workbooks cannot be streamed.
+
+## What the app does
+
+- **Deterministic Smart Clean:** trims whitespace, normalizes missing markers, repairs mojibake, converts well-attested formatted numbers, normalizes dates and column names, removes empty rows/columns, canonicalizes category spellings and fixes obvious type mismatches. Higher-risk changes remain proposals until the analyst approves them.
+- **Analyst controls:** protected columns, scoped rules, find and replace, duplicate and outlier review, individual missing-cell decisions, cell rejection, custom group fills and forward/backward fill. Every value-changing action uses a dry run and confirmation where risk requires it.
+- **Missing-value provenance:** original missing, current missing, intentionally retained, not applicable, formula recovered and model estimated are separate counts. Missing values stay missing by default. Observed values are never overwritten.
+- **Local estimates:** median, mean, mode, constant, grouped median/mode, forward fill, backward fill, linear interpolation (in-memory), weighted KNN, ridge regression, formula recovery, numeric MLP and a numeric masked denoising autoencoder.
+- **Adaptive model selection:** seeded cross-validation compares eligible models on the same held-out observations. A complex model is recommended only when it beats the simpler baseline by a defined margin; otherwise the system abstains or recommends the simpler method. The autoencoder is never auto-recommended without validation evidence.
+- **Identity protection:** identifier-like columns are detected from uniqueness, code patterns and names, kept as text and excluded from automatic imputation, numeric conversion and model predictors. Free-text columns are not filled. Analysts can protect any column explicitly.
+- **Quality dashboard:** completeness, uniqueness, validity, consistency, missingness before/after, type counts, repeated-value columns and transformation history. No composite quality score is invented.
+- **History:** undo, redo and reset cover data values, missing-value decisions and quality metrics. Transformation history records each step, including cell decisions and rejected estimates.
+- **Privacy:** all parsing, profiling, cleaning, model training and export happen in the browser. There is no backend, telemetry or dataset upload. Only local browser storage (IndexedDB) is used for recipes.
+
+## Model methods and target types
+
+| Method | Numeric target | Categorical target | Large-file path |
+|---|---|---|---|
+| Median / mean / mode / constant | Yes | Yes | Yes (DuckDB) |
+| Grouped median / mode | Yes | Yes | Yes (DuckDB) |
+| Forward / backward fill | Yes | Yes | Yes (DuckDB) |
+| Linear interpolation | Yes | No | Disabled with an explanation |
+| Weighted KNN | Yes | Yes | Yes, sampled |
+| Ridge regression | Yes | No | Yes, sampled |
+| Numeric MLP | Yes | No | Disabled |
+| Masked autoencoder | Yes | No | Disabled |
+| Formula recovery | Exact formula only | No | Yes |
+
+Large-file neural training is **not implemented**. The interface states this and keeps median, mean, mode, grouped, forward and backward fills available. No model is trained on a hidden partial sample.
+
+## Installation and use
 
 ```sh
 npm install
 npm run dev
 ```
 
-Open `/docs/components` for the component preview. Select or drop a CSV, TSV, XLSX, XLS, or JSON file to parse, profile, and review Smart Clean locally. Use the Download and What changed panels for local export and comparison. The production bundle is generated with `npm run build`.
+Open the printed local URL and select or drop a file. Run Smart Clean, review proposals, inspect the quality dashboard and export from the Download panel.
 
-## Stack
+```sh
+npm run build      # production build in dist/
+npm run preview    # serve the production build locally
+```
 
-Vite, React, strict TypeScript, Tailwind CSS, Zustand, DuckDB-WASM, PapaParse, SheetJS, ECharts, Zod, Vitest, Testing Library, ESLint, and Prettier.
+## Verification
 
-## Missing values and optional estimates
+```sh
+npm run lint
+npx tsc -b
+npm test           # unit, worker and integration tests
+npm run build
+npm run test:scale # 100,000- and 1,000,000-row scale checks
+```
 
-Missing values are kept by default because an empty cell can carry real meaning. The review groups missing-value issues and offers a bulk “Keep all missing” choice; fill actions require an explicit user decision, and columns above the configured missing-rate threshold are deferred. Identifier and free-text columns are excluded from imputation.
+Latest verified run is recorded in [FINAL_RELEASE_REPORT.md](./FINAL_RELEASE_REPORT.md). The 54 MB browser test used an in-browser generated file because the remote test browser refuses file transfers above 50 MB.
 
-The user may choose simple median, mean, mode, constant, or forward-fill strategies, or choose median/mode within a grouping column. Grouped fills use deterministic per-group aggregates in both the in-memory and DuckDB paths. Every fill remains behind a dry run and explicit confirmation. Forward-fill currently follows row order; use it only when the file is already ordered as intended.
+## Measured performance
 
-The optional estimate evaluator uses seeded local worker models and compares three seeded 20% holdouts against simple baselines. Numeric targets compare weighted KNN and ridge regression with the median baseline, reporting MAE and MAPE (MAPE is unavailable when held-out actuals are all zero). The best model is recommended only when both applicable errors improve by at least 10%. Numeric models accept bounded nominal predictors as well as numeric predictors. Categorical targets use a weighted KNN classifier and compare accuracy with a grouped most-frequent baseline; recommendation requires a 10 percentage-point improvement. Estimates are labeled as estimates, shown with uncertainty, and never applied until the user previews and confirms them. In-memory application is limited to datasets up to 5,000 rows. DuckDB-backed application uses a reproducible 5,000-row training sample drawn from up to 50,000 rows, predicts missing cells in 2,000-row worker batches, and applies accepted predictions through a versioned view. It reports dry-run counts and samples, never overwrites observed values, clips numeric estimates to observed limits, rounds integer targets, preserves non-negative targets, and supports undo/reset. Real-browser large-file performance and cancellation remain unverified. Exact-derivation fills and iterative/tree model families remain incomplete.
+Measured on the test VM and browser, not a promise for every device:
 
-## Phase roadmap
+| Workload | Result |
+|---|---|
+| 100,000 rows × 5 columns (4.0 MB), parse and profile | 11.9 s |
+| 100,000 rows, Smart Clean | 11.2 s |
+| 1,000,000 rows × 6 columns (46.4 MB), parse and profile | about 158 s |
+| 1,000,000 rows, Smart Clean | about 152 s; peak JS heap about 980 MB |
+| 1,000,000 rows, CSV export | 4.8 s |
+| 340,000 rows × 7 columns (54.3 MB), DuckDB large-file mode, Smart Clean | 25.0 s |
+| 340,000 rows, DuckDB CSV export | 5.8 s |
+| Ridge/KNN scale test, 100,000 rows | 1.58 s, about 174 MB RSS |
+| Full browser model comparison with autoencoder | about 62 s |
+| Training cancellation response | about 0.8 s |
 
-1. **Setup:** static app shell, design system, component preview, types, stores, CI, and deployment config.
-2. **Import, parsing, and profiling:** local CSV/XLSX/JSON parsing, large delimited files through DuckDB-WASM, column profiling, and data preview.
-3. **Smart Clean:** scoped deterministic rules, global protected columns, grouped change review, worker progress, and local JSON recipes.
-4. **Review and export (in progress):** before/after review, data export, change log, and undo/redo. DuckDB compare/verify and full end-to-end fixture acceptance remain incomplete.
-5. **Optional suggestions:** external AI is out of scope for this browser-only deterministic implementation; any future suggestion feature must not apply changes automatically.
+Model benchmark results from the reproducible synthetic suite:
 
-## Privacy requirements
+| Scenario | Rows scored | Recommended | Key metric |
+|---|---:|---|---|
+| Strong linear | 386 | Ridge | MAE 0.0024, R² 1.0000 |
+| Independent random features | 382 | Median | MAE 52.82; ridge 52.89; KNN 60.73 |
+| Categorical labels | 284 | Group mode | Accuracy 1.00; mode baseline 0.30 |
+| Grouped validation | 327 | Ridge | MAE 5.31, R² 0.851; KNN 6.11 |
 
-No backend, server calls, analytics that send data, or remote assets. All user data stays in browser memory or IndexedDB. See [AGENTS.md](./AGENTS.md) for contributor requirements.
+## Known limitations
 
-## Import and cleaning behavior
+- Large-file neural imputation (MLP and autoencoder) is disabled. The statistical, grouped, KNN and ridge paths support large files.
+- The autoencoder is numeric-only and is a masked target-reconstruction model, not a full mixed-type multi-column autoencoder. No new neural architectures were added.
+- Linear interpolation is in-memory only; the large-file path shows an unsupported message.
+- Custom user-defined validation rules are not implemented. Profile checks are read-only and deterministic.
+- A 1,000,000-row in-memory run used about 1 GB of JavaScript heap. Device memory is the practical limit.
+- The remote browser test harness cannot upload files above 50 MB, so the 50 MB+ test generated the file inside the browser. Re-import of a 50 MB+ export was not tested.
+- `npm audit` reports a high-severity advisory in the `xlsx` package with no npm fix. Excel files are untrusted input, so this is a release blocker until the parser is replaced or the risk is formally accepted.
+- Zod and ECharts advisories require breaking major upgrades and were not applied in this phase.
+- Autoencoder cancellation was tested through the combined comparison run, not as a separate DAE-only cancellation.
+- Excel workbooks are parsed in memory and can exhaust device memory.
+- Formula-like CSV cells are neutralized on export; other spreadsheet clients may still interpret unusual values.
+- The app is English-only and has no user accounts or cloud sync by design.
 
-- Files are validated by extension only; there is no file-size rejection. CSV/TSV files under 50 MB parse in a dedicated worker. Files at or above 50 MB stream into the bundled local DuckDB-WASM worker with adaptive row batches (up to 50,000 rows).
-- XLS/XLSX is not streamable and is parsed in the worker as a whole workbook. Large workbooks show a memory warning. Files above 500 MB show a non-blocking device-memory warning.
-- The uploaded dataset remains immutable. Small-file clean results use a copied row array; large-file rules operate on a DuckDB copy. Data remains in browser memory or the local worker until start over or the tab closes. Recipes live in IndexedDB.
-- Smart Clean applies trim whitespace, missing-value normalization, formatted-number conversion, column-name normalization, empty-row/column removal, and obvious type fixes. Risky rules remain unapplied proposals.
-- The preview shows at most 1,000 rows and virtualizes rows and columns. Profile rows are also virtualized. Device memory remains the practical limit for very wide or very large files.
-- Tests cover 1,000-column planning and protected-column immutability, 100k/1M-row batching, responsive worker UI behavior, and recipe matching for renamed/missing columns. The combined 1,000-column-by-100k-row fixture is not checked into the repository because it expands to 100 million cells; large-browser stress testing remains device-dependent.
+## Project structure
 
-Run the full verification suite with `npm run lint`, `npm run typecheck`, `npm test`, and `npm run build`.
+`src/app` shell; `src/components` UI; `src/parsers`, `src/profiler`, `src/cleaners`, `src/engine`, `src/workers` data pipeline; `src/store` Zustand state; `src/lib` utilities; `src/types` shared types. See [AGENTS.md](./AGENTS.md) for contributor rules.
