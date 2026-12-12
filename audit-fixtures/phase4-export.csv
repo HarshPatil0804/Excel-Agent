@@ -1,0 +1,8 @@
+id,name,email,amount,date,quantity,notes
+0001,Alice,alice@example.com,50000,05/03/2024,2,"ok, fine"
+0002,Bob,not-an-email,1200.5,2024-03-07,-1,"said ""hello"""
+0003,Bob,bob@example.com,1234.56,13/03/2024,0,"multi
+line"
+0004,,,,,,
+0005,Carol,carol@example.com,1200,03/25/2024,5,₹ symbol
+0001,Alice,alice@example.com,50000,05/03/2024,2,"ok, fine"

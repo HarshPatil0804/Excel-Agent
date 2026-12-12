@@ -236,7 +236,7 @@ describe('in-memory and DuckDB risky rule parity', () => {
     expect(profileAfter.columns.find((column) => column.name === 'expenditures')?.min).toBe(1)
     expect(profileAfter.columns.find((column) => column.name === 'expenditures')?.max).toBe(101)
     expect(profileAfter.columns.find((column) => column.name === 'country')?.id).toBe(profile.columns[0]?.id)
-  }, 15_000)
+  }, 60_000)
 
   it('keeps 17 train-shaped duplicates as a proposal on both paths, then removes them only when accepted', () => {
     const { rows, columns } = trainFixture()

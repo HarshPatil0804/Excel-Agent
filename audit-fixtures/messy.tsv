@@ -1,0 +1,8 @@
+"ID"	Name	Email	Amount	Date	Quantity	Notes
+0001	  Alice  	alice@example.com	"₹50	000"	05/03/2024	2	"ok	 fine"
+0002	bob	not-an-email	"$1	200.50"	2024-03-07	-1	"said ""hello"""
+0003	Bob 	bob@example.com	"€1.234	56"	13/03/2024	0	"multi
+line"
+0004			N/A			
+0005	Carol	carol@example.com	"Rs 1	200"	03/25/2024	5	₹ symbol
+0001	  Alice  	alice@example.com	"₹50	000"	05/03/2024	2	"ok	 fine"

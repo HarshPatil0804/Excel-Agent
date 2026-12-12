@@ -6,3 +6,6 @@ coverage/
 Thumbs.db
 
 tests/fixtures/generated/
+
+# Large generated audit datasets. Recreate with scripts/generate-large-csv.mjs.
+audit-fixtures/large-*.csv

@@ -1,0 +1,56 @@
+[
+  {
+    "ID": "0001",
+    "Name": "  Alice  ",
+    "Email": "alice@example.com",
+    "Amount": "₹50,000",
+    "Date": "05/03/2024",
+    "Quantity": "2",
+    "Notes": "ok, fine"
+  },
+  {
+    "ID": "0002",
+    "Name": "bob",
+    "Email": "not-an-email",
+    "Amount": "$1,200.50",
+    "Date": "2024-03-07",
+    "Quantity": "-1",
+    "Notes": "said \"hello\""
+  },
+  {
+    "ID": "0003",
+    "Name": "Bob ",
+    "Email": "bob@example.com",
+    "Amount": "€1.234,56",
+    "Date": "13/03/2024",
+    "Quantity": "0",
+    "Notes": "multi\nline"
+  },
+  {
+    "ID": "0004",
+    "Name": "",
+    "Email": "",
+    "Amount": "N/A",
+    "Date": "",
+    "Quantity": "",
+    "Notes": ""
+  },
+  {
+    "ID": "0005",
+    "Name": "Carol",
+    "Email": "carol@example.com",
+    "Amount": "Rs 1,200",
+    "Date": "03/25/2024",
+    "Quantity": "5",
+    "Notes": "₹ symbol"
+  },
+  {
+    "ID": "0001",
+    "Name": "  Alice  ",
+    "Email": "alice@example.com",
+    "Amount": "₹50,000",
+    "Date": "05/03/2024",
+    "Quantity": "2",
+    "Notes": "ok, fine"
+  }
+]
