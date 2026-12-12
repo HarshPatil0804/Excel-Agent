@@ -91,11 +91,15 @@ export function executeRiskyDecision(rows: DataRow[], decision: RiskyDecision, p
     } else if (strategy === 'exact-derivation') {
       const left = getString(decision, 'formulaLeft', '')
       const right = getString(decision, 'formulaRight', '')
+      const rawOperator = getString(decision, 'formulaOperator', 'multiply')
+      const operator = ['add', 'subtract', 'multiply', 'divide', 'percent'].includes(rawOperator) ? rawOperator as import('./exactDerivation').DerivationOperator : 'multiply'
+      const explicitTarget = getString(decision, 'formulaTarget', '')
       if (!left || !right || left === right) throw new Error('Exact derivation requires two different operand columns.')
-      const targets = columns.filter((column) => column !== left && column !== right)
+      const targets = explicitTarget ? columns.filter((column) => column === explicitTarget) : columns.filter((column) => column !== left && column !== right)
+      if (!targets.length) throw new Error('Choose the column that the confirmed formula should recover.')
       let derivedRows = next
       for (const column of targets) {
-        const derived = applyProductDerivation(derivedRows, column, left, right)
+        const derived = applyProductDerivation(derivedRows, column, left, right, operator)
         derivedRows = derived.rows
         cellsChanged += derived.cellsChanged
       }

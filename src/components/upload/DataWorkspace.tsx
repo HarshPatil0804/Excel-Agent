@@ -5,6 +5,11 @@ import { countRemainingDecisions, countSelectedColumns, selectFillColumnsByType 
 import { exportRecipeJson, importRecipeJson, saveRecipe } from '../../recipes/recipeStore'
 import { Skeleton } from '../ui'
 import PhaseFivePanel from '../export/PhaseFivePanel'
+import { AdaptiveImputationPanel, type AdaptiveApplyRequest } from '../imputation/AdaptiveImputationPanel'
+import { FindReplacePanel } from '../imputation/FindReplacePanel'
+import { profileDataset } from '../../profiler/profile'
+import type { FindReplacePreview } from '../../engine/analystTools'
+import type { FormulaHypothesis } from '../../engine/intelligence'
 import type { ImputationRecommendation } from '../../engine/localImputation'
 import type { ChangeStep, CleaningGroup, CleaningRule, ColumnProfile, DataFormat, DataRow, Dataset, PlannedRule, ProfileResult, RecipeMatchReport, RiskyDecision, RiskyDryRun, SmartCleanResult } from '../../types'
 
@@ -352,6 +357,46 @@ export default function DataWorkspace() {
       options: { ...decisionDraft.options, strategy: 'model-estimates', ...(estimates ? { estimatedValues: estimates } : {}), featureColumns, seed, maxTrainingRows: dataset?.largeFileMode ? 5_000 : 20_000, model: item.validation?.model ?? 'weighted-knn', validation: JSON.stringify(item.validation ?? {}), targetType: column.inferredType, nonNegative: /(?:quantity|price|revenue|age|count)/i.test(column.name) },
     })
   }
+  const applyAdaptiveEstimates = (request: AdaptiveApplyRequest) => {
+    if (!profile) return
+    const column = profile.columns.find((candidate) => candidate.name === request.column)
+    if (!column) return
+    const proposal = cleanResult?.proposed.find((candidate) => candidate.rule.kind === 'fill-missing' && candidate.columns.includes(column.name))
+    const planned: PlannedRule = proposal ?? {
+      rule: { id: 'adaptive-imputation', kind: 'fill-missing', enabled: true, risk: 'high', scope: { mode: 'explicit', include: [column.name] }, options: {} },
+      columns: [column.name], columnIds: [column.id], proposed: true, reason: 'Adaptive model recommendation selected by the analyst.',
+    }
+    if (!cleanResult && rows) store.setCleanResult({ rows, groups: [], proposed: [], protectedColumns, changeLog: [] })
+    setActiveProposal(planned)
+    setCleanedDownloadComplete(false)
+    requestDryRun({ kind: 'fill-missing', columns: [column.name], columnIds: [column.id], options: { strategy: 'model-estimates', estimatedValues: JSON.stringify({ [column.name]: request.estimates.map((estimate) => ({ rowIndex: estimate.rowIndex, value: estimate.value, uncertainty: estimate.uncertainty })) }), featureColumns: [], seed: 20261112, model: request.method, validation: request.validation, targetType: request.targetType, nonNegative: false, maxMissingPercent } })
+  }
+  const applyFindReplace = (preview: FindReplacePreview, options: { column: string; find: string; replace: string; caseSensitive: boolean }) => {
+    if (!rows) return
+    if (!cleanResult) store.setCleanResult({ rows, groups: [], proposed: [], protectedColumns, changeLog: [] })
+    const nextProfile = profileDataset(preview.rows)
+    const step: ChangeStep = {
+      id: crypto.randomUUID(), label: `find and replace in ${options.column}`, ruleId: 'find-replace', scope: { mode: 'explicit', include: [options.column] }, timestamp: new Date().toISOString(),
+      rowsBefore: rows.length, rowsAfter: preview.rows.length, rowsRemoved: 0, cellsChanged: preview.cellsChanged, cellsEstimated: 0, columnsRenamed: 0, flaggedCells: 0, undone: false,
+      samples: preview.samples.slice(0, 5).map((sample) => ({ before: { [sample.column]: sample.before }, after: { [sample.column]: sample.after } })),
+    }
+    store.applyDecision(preview.rows, nextProfile, step, preview.rows.slice(0, 1000))
+    setPreviewMode('cleaned')
+  }
+  const previewFormulaRecovery = (formula: FormulaHypothesis) => {
+    if (!profile) return
+    const column = profile.columns.find((candidate) => candidate.name === formula.target)
+    if (!column) return
+    const proposal = cleanResult?.proposed.find((candidate) => candidate.rule.kind === 'fill-missing' && candidate.columns.includes(column.name))
+    const planned: PlannedRule = proposal ?? {
+      rule: { id: 'formula-recovery', kind: 'fill-missing', enabled: true, risk: 'high', scope: { mode: 'explicit', include: [column.name] }, options: {} },
+      columns: [column.name], columnIds: [column.id], proposed: true, reason: 'Validated deterministic formula selected by the analyst.',
+    }
+    if (!cleanResult && rows) store.setCleanResult({ rows, groups: [], proposed: [], protectedColumns, changeLog: [] })
+    setActiveProposal(planned)
+    setCleanedDownloadComplete(false)
+    requestDryRun({ kind: 'fill-missing', columns: [column.name], columnIds: [column.id], options: { strategy: 'exact-derivation', formulaLeft: formula.left, formulaRight: formula.right, formulaOperator: formula.operator, formulaTarget: formula.target, orderedRows: false } })
+  }
   const updateDecisionColumns = (value: string) => setDecisionDraft((current) => current ? (() => { const columns = value.split(',').map((name) => name.trim()).filter((name) => name && !protectedColumns.includes(name)); const ids = new Map(profile?.columns.map((column) => [column.name, column.id]) ?? []); return { ...current, columns, columnIds: columns.map((name) => ids.get(name)).filter((id): id is string => Boolean(id)) } })() : current)
   const prepareDecisionPreview = () => {
     if (!decisionDraft || !activeProposal) return
@@ -468,6 +513,8 @@ export default function DataWorkspace() {
       </section></div>}
       <section className="profile-section"><div className="section-heading"><div><h2>Column profiles</h2><p>Types, completeness, ranges, and detected data quality issues.</p></div><span className="section-count">{profile.columns.length} columns</span></div><ProfileTable columns={profile.columns} /></section>
       {profile.datasetIssues.length > 0 && <section className="dataset-issues"><h2>Dataset notes</h2>{profile.datasetIssues.map((issue) => <p key={issue.code} className={`dataset-issue issue-${issue.severity}`}><span>{issue.count?.toLocaleString()}</span>{issue.message}</p>)}</section>}
+      {profile && rows && !dataset?.largeFileMode && <AdaptiveImputationPanel rows={rows} columns={profile.columns} protectedColumns={protectedColumns} onApply={applyAdaptiveEstimates} onRecover={previewFormulaRecovery} />}
+      {profile && rows && !dataset?.largeFileMode && <FindReplacePanel rows={rows} columns={profile.columns.map((column) => column.name)} onApply={applyFindReplace} />}
       <section className="preview-section"><div className="section-heading"><div><h2>Data preview</h2><p>First {displayedPreviewRows.length.toLocaleString()} of {dataset.rowCount.toLocaleString()} rows · {previewIsCleaned ? 'Cleaned data' : 'Original data'}</p></div><div className="segmented-control" role="group" aria-label="Preview version"><button className={previewIsCleaned ? 'segment' : 'segment active'} aria-pressed={!previewIsCleaned} onClick={() => setPreviewMode('original')}>Original</button><button className={previewIsCleaned ? 'segment active' : 'segment'} aria-pressed={previewIsCleaned} disabled={!cleanResult} onClick={() => setPreviewMode('cleaned')}>Cleaned</button></div></div>{displayedPreviewRows.length ? <VirtualPreview rows={displayedPreviewRows} columns={displayedPreviewColumns} originalRows={previewIsCleaned ? originalPreviewRows : []} originalNameByCurrentName={originalNameByCurrentName} uncertaintyByCell={previewIsCleaned ? estimateUncertaintyByCell : {}} /> : <div className="preview-empty">No preview rows are available for this dataset.</div>}</section>
       <p className="memory-note">Estimated in-memory footprint: {formatBytes(profile.summary.memoryEstimateBytes)}{dataset.largeFileMode ? ' · Original large-file data remains in local DuckDB-WASM.' : ''}</p>
     </div> : null}

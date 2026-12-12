@@ -2,6 +2,7 @@ import type { DataRow, DataValue } from '../types'
 import { parseFormattedNumber } from '../cleaners/rules'
 import { quoteSqlIdentifier } from './riskySql'
 
+export type DerivationOperator = 'add' | 'subtract' | 'multiply' | 'divide' | 'percent'
 export interface ProductDerivationCandidate { target: string; left: string; right: string }
 export interface ExactDerivationSuggestion extends ProductDerivationCandidate {
   observedRows: number
@@ -91,15 +92,25 @@ export function detectProductDerivations(rows: DataRow[], targets: readonly stri
   return suggestions.sort((left, right) => right.observedRows - left.observedRows || left.target.localeCompare(right.target) || left.left.localeCompare(right.left) || left.right.localeCompare(right.right))
 }
 
-export function applyProductDerivation(rows: DataRow[], target: string, leftColumn: string, rightColumn: string): { rows: DataRow[]; cellsChanged: number } {
+export function derivationValue(operator: DerivationOperator, left: number, right: number): number | null {
+  if (operator === 'add') return left + right
+  if (operator === 'subtract') return left - right
+  if (operator === 'multiply') return left * right
+  if (right === 0) return null
+  return operator === 'percent' ? left / right * 100 : left / right
+}
+
+export function applyProductDerivation(rows: DataRow[], target: string, leftColumn: string, rightColumn: string, operator: DerivationOperator = 'multiply'): { rows: DataRow[]; cellsChanged: number } {
   let cellsChanged = 0
   const next = rows.map((row) => {
     if (!isMissing(row[target])) return row
     const left = numeric(row[leftColumn])
     const right = numeric(row[rightColumn])
     if (left === null || right === null) return row
+    const value = derivationValue(operator, left, right)
+    if (value === null || !Number.isFinite(value)) return row
     cellsChanged++
-    return { ...row, [target]: left * right }
+    return { ...row, [target]: value }
   })
   return { rows: next, cellsChanged }
 }

@@ -38,14 +38,20 @@ export function buildRiskySelect(decision: RiskyDecision, columns: string[], pro
     } else if (strategy === 'exact-derivation') {
       const left = typeof decision.options.formulaLeft === 'string' ? decision.options.formulaLeft : ''
       const right = typeof decision.options.formulaRight === 'string' ? decision.options.formulaRight : ''
+      const rawOperator = typeof decision.options.formulaOperator === 'string' ? decision.options.formulaOperator : 'multiply'
+      const explicitTarget = typeof decision.options.formulaTarget === 'string' ? decision.options.formulaTarget : ''
       if (!left || !right || left === right) throw new Error('Exact derivation requires two different operand columns.')
       const leftValue = sqlNumericValue(left)
       const rightValue = sqlNumericValue(right)
+      const derived = rawOperator === 'add' ? `(${leftValue}) + (${rightValue})`
+        : rawOperator === 'subtract' ? `(${leftValue}) - (${rightValue})`
+          : rawOperator === 'divide' ? `CASE WHEN (${rightValue}) = 0 THEN NULL ELSE (${leftValue}) / (${rightValue}) END`
+            : rawOperator === 'percent' ? `CASE WHEN (${rightValue}) = 0 THEN NULL ELSE (${leftValue}) / (${rightValue}) * 100 END`
+              : `(${leftValue}) * (${rightValue})`
       projection = refs.map((column) => {
         const name = column.slice(1, -1).replaceAll('""', '"')
-        if (!selected.includes(name) || name === left || name === right) return column
-        const derived = `CAST((${leftValue}) * (${rightValue}) AS VARCHAR)`
-        return `CASE WHEN ${isMissing(column)} AND (${leftValue}) IS NOT NULL AND (${rightValue}) IS NOT NULL THEN ${derived} ELSE CAST(${column} AS VARCHAR) END AS ${column}`
+        if (!selected.includes(name) || name === left || name === right || (explicitTarget && name !== explicitTarget)) return column
+        return `CASE WHEN ${isMissing(column)} AND (${leftValue}) IS NOT NULL AND (${rightValue}) IS NOT NULL THEN CAST(${derived} AS VARCHAR) ELSE CAST(${column} AS VARCHAR) END AS ${column}`
       }).join(', ')
     } else {
       projection = refs.map((column) => {
