@@ -1,10 +1,11 @@
 import type { DataRow, DataValue } from '../types'
-import type { HeaderRename } from './headers'
+import { safeColumnKey, type HeaderRename } from './headers'
 
 const assignUnique = (output: DataRow, renamed: HeaderRename[], base: string, value: DataValue): void => {
-  let key = base
+  const safeBase = safeColumnKey(base)
+  let key = safeBase
   let suffix = 2
-  while (Object.hasOwn(output, key)) key = `${base}_${suffix++}`
+  while (Object.hasOwn(output, key)) key = `${safeBase}_${suffix++}`
   output[key] = value
   if (key !== base) renamed.push({ original: base, renamed: key })
 }

@@ -23,8 +23,10 @@ import { compareCsvExportPage, compareJsonlExportPage, type VerifyColumn } from 
 import type { DataFormat, DataRow, DataValue } from '../types'
 import type { RiskyDecision } from '../types'
 import { headerRenameNote, uniqueHeaders, type HeaderRename } from '../parsers/headers'
+import { inspectZipSafety } from '../lib/zipSafety'
 
 const LARGE_FILE_BYTES = 50 * 1024 * 1024
+const MAX_XLS_BYTES = 128 * 1024 * 1024
 // Smaller inserts keep DuckDB-WASM's VALUES planning bounded; 50k-row statements
 // dominated load time on wide, long files.
 const BATCH_ROWS = 5_000
@@ -69,6 +71,8 @@ function isMemoryError(error: unknown): boolean {
 
 async function parseWorkbook(file: File, format: DataFormat): Promise<void> {
   const bytes = await file.arrayBuffer()
+  if (format === 'xls' && bytes.byteLength > MAX_XLS_BYTES) throw new Error('This legacy XLS workbook is larger than 128 MB. Convert it to XLSX or CSV and try again.')
+  if (format === 'xlsx') inspectZipSafety(new Uint8Array(bytes))
   pendingWorkbookFormat = format
   pendingWorkbook = XLSX.read(bytes, { type: 'array', cellDates: true, dense: true })
   if (!pendingWorkbook.SheetNames.length) throw new Error('This workbook does not contain any worksheets.')

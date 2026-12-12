@@ -2,14 +2,14 @@
 
 DataCleaner is a local, browser-only workspace for profiling and cleaning tabular data. It parses CSV, TSV, Excel and JSON files, applies deterministic cleaning rules, reports data-quality metrics and can estimate missing values with statistical or local machine-learning models. No server receives the dataset.
 
-Status: **beta; not yet approved for a full public release.** See [FINAL_RELEASE_REPORT.md](./FINAL_RELEASE_REPORT.md) for the GO/NO-GO decision and [Known limitations](#known-limitations).
+Status: **release candidate for local use.** `npm audit` reports zero vulnerabilities for production and development dependencies. The Phase 6 security review approved a GO for public release with the documented scope limits. See [SECURITY_RELEASE_REPORT.md](./SECURITY_RELEASE_REPORT.md) and [Known limitations](#known-limitations).
 
 ## Supported files
 
 | Format | Import | Export | Notes |
 |---|---|---|---|
 | CSV / TSV | Yes | Yes | UTF-8, UTF-16 LE/BE with BOM, Windows-1252 fallback, delimiter detection |
-| XLSX / XLS | Yes | XLSX | All sheets are read; sheet selection is available on import. Workbooks are parsed in memory, not streamed |
+| XLSX / XLS | Yes | XLSX | All sheets are read; sheet selection is available on import. Workbooks are parsed in memory, not streamed. XLSX uses SheetJS 0.20.3 from the official SheetJS distribution |
 | JSON | Yes | JSON / JSON Lines | Arrays of objects, one level of nested object flattening; large files export as JSON Lines |
 | ZIP and report | — | Yes | Cleaning bundle, Markdown report and printable HTML report |
 
@@ -25,7 +25,8 @@ Files under 50 MB use the in-memory worker path. CSV/TSV files at or above 50 MB
 - **Identity protection:** identifier-like columns are detected from uniqueness, code patterns and names, kept as text and excluded from automatic imputation, numeric conversion and model predictors. Free-text columns are not filled. Analysts can protect any column explicitly.
 - **Quality dashboard:** completeness, uniqueness, validity, consistency, missingness before/after, type counts, repeated-value columns and transformation history. No composite quality score is invented.
 - **History:** undo, redo and reset cover data values, missing-value decisions and quality metrics. Transformation history records each step, including cell decisions and rejected estimates.
-- **Privacy:** all parsing, profiling, cleaning, model training and export happen in the browser. There is no backend, telemetry or dataset upload. Only local browser storage (IndexedDB) is used for recipes.
+- **Privacy:** all parsing, profiling, cleaning, model training and export happen in the browser. There is no backend, telemetry or dataset upload. A sentinel-value test found no dataset content in requests, storage, WebSocket frames or caches. Recipes are stored locally only when the user saves one.
+- **Untrusted input guards:** a 512 MB uncompressed-workbook limit, 10,000 archive-entry limit, compression-ratio check, 128 MB legacy XLS limit, unsafe column-key renaming and formula-safe CSV export.
 
 ## Model methods and target types
 
@@ -103,12 +104,13 @@ Model benchmark results from the reproducible synthetic suite:
 - Custom user-defined validation rules are not implemented. Profile checks are read-only and deterministic.
 - A 1,000,000-row in-memory run used about 1 GB of JavaScript heap. Device memory is the practical limit.
 - The remote browser test harness cannot upload files above 50 MB, so the 50 MB+ test generated the file inside the browser. Re-import of a 50 MB+ export was not tested.
-- `npm audit` reports a high-severity advisory in the `xlsx` package with no npm fix. Excel files are untrusted input, so this is a release blocker until the parser is replaced or the risk is formally accepted.
-- Zod and ECharts advisories require breaking major upgrades and were not applied in this phase.
 - Autoencoder cancellation was tested through the combined comparison run, not as a separate DAE-only cancellation.
 - Excel workbooks are parsed in memory and can exhaust device memory.
 - Formula-like CSV cells are neutralized on export; other spreadsheet clients may still interpret unusual values.
 - The app is English-only and has no user accounts or cloud sync by design.
+- Full screen-reader testing with NVDA or VoiceOver was not done. Keyboard-only workflows and accessible names were verified.
+- `xlsx` is installed from the official SheetJS CDN, not the npm registry. Installation needs access to `cdn.sheetjs.com`.
+- The ZIP guard checks archive metadata before parsing, but a full workbook still needs memory while SheetJS reads it.
 
 ## Project structure
 

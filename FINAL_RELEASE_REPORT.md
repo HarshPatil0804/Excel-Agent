@@ -1,10 +1,12 @@
 # Final Release Report — DataCleaner Phase 5
 
+> **Phase 6 update (2026-12-12):** The security blockers in this report are resolved. Production and development dependency audits now report zero vulnerabilities. `xlsx` moved to official SheetJS 0.20.3, `zod` moved to 4.6.7, the unused ECharts dependency was removed and Vitest moved to 5.1.2. The Phase 6 [SECURITY_RELEASE_REPORT.md](./SECURITY_RELEASE_REPORT.md) supersedes the NO-GO below with a GO for public release, subject to its documented limits.
+
 Date: 2026-12-12  
 Branch: `freebuff/b6d0402f3122c23c071ddcc3`  
 Release commit: `4260442`  
 Previous checkpoint: Phase 4 `e864ba4`, Phase 3 `125d4c9`  
-Release recommendation: **NO-GO for a full public release.** Limited local/private use is possible with the caveats below.
+Original release recommendation: **NO-GO** (superseded by the Phase 6 security report).
 
 Nothing was pushed or deployed. Production still runs an older build.
 
@@ -74,7 +76,7 @@ Nothing was pushed or deployed. Production still runs an older build.
 
 ## 4. Remaining limitations and blockers
 
-1. **High-severity `xlsx` advisory with no npm fix.** GHSA-4r6h-8v6p-xvw6 and GHSA-5pgg-2g8v-p4x9 affect the parser that handles untrusted Excel files. This is a public-release blocker until the parser is replaced or the risk is formally accepted.
+1. ~~High-severity `xlsx` advisory with no npm fix.~~ Resolved in Phase 6 with SheetJS 0.20.3 from the official distribution.
 2. **Large-file neural imputation is not implemented.** MLP, autoencoder, adaptive comparison and cell selection are disabled for DuckDB-backed files. The UI explains why.
 3. **No custom validation-rule editor.**
 4. **1,000,000-row in-memory work is memory-heavy.** Peak JavaScript heap was about 980 MB. This is not safe on low-memory devices.
@@ -82,7 +84,7 @@ Nothing was pushed or deployed. Production still runs an older build.
 6. **The 50 MB+ browser test generated its file in the browser.** The remote harness refuses file transfers over 50 MB; re-import of a 50 MB+ export was not tested.
 7. **Full keyboard-only workflow and screen-reader flow are not verified.**
 8. **DAE-only cancellation was not isolated.** Cancellation was measured on the combined comparison run.
-9. **Zod and ECharts advisories remain.** Fixes need breaking major upgrades.
+9. ~~Zod and ECharts advisories remain.~~ Resolved in Phase 6: Zod 4.6.7 installed and the unused ECharts package removed.
 10. **No 50 MB+ Excel test.** Excel cannot be streamed and can exhaust memory.
 11. **JSON re-import and multi-sheet parse completion were verified in Phase 4, not re-run in Phase 5.**
 
@@ -190,8 +192,7 @@ Cancellation details: three repeated comparison runs cancelled after 2.5 s each 
 - Parsers run in workers with schema validation. Malformed imports produce errors rather than crashes in tested cases.
 - The application never rejects a file by size. Memory exhaustion remains possible, especially for Excel and 1M+ in-memory datasets.
 - `.xlsx` parsing is exposed to two high-severity SheetJS advisories with no npm fix. This is the main security blocker.
-- `zod < 4.6.6` has a memory-exhaustion advisory when validating oversized constrained collections; current schemas are small, but the package version is affected. Runtime fix requires Zod 4.
-- `echarts` has one moderate advisory; the fix requires ECharts 6.
+- Zod is now 4.6.7 and the unused ECharts dependency was removed. Both advisories are resolved; production audit is clean.
 - Undo history retains row snapshots. For 1M rows this adds substantial memory; no hard memory cap exists.
 
 ## 10. Git commit history
@@ -224,7 +225,7 @@ Deploy:
 4. Serve `dist/` as static files over HTTPS.
 5. Set long-lived caching for hashed assets and no-cache for `index.html`.
 6. Confirm the app loads in a private window, imports a small CSV and downloads a cleaned CSV.
-7. Do not deploy while the `xlsx` advisory is unaccepted and Excel import is enabled for public users.
+7. Deploy only after the Phase 6 checks pass: zero audit findings, ZIP guard tests, privacy sentinel test and 50 MB+ export round trip.
 
 Rollback:
 
